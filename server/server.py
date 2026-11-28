@@ -224,7 +224,10 @@ def down_episodes(rows):
             continue
         if cur:
             dur = cur[-1][0]["ts"] - cur[0][0]["ts"] + step
-            p_rest = _sigmoid((dur / 60 - REST_MIDPOINT_MIN) / 8)
+            # the collar's accelerometer says what she did while down; bout length is only the fallback
+            rest = sum(x[0].get("rest_s") or 0 for x in cur[1:])
+            graze = sum(x[0].get("graze_s") or 0 for x in cur[1:])
+            p_rest = rest / (rest + graze) if rest + graze > 0 else _sigmoid((dur / 60 - REST_MIDPOINT_MIN) / 8)
             drops = [d for _, d, _ in cur if d is not None]
             eps.append({
                 "label": "cow down",
@@ -236,6 +239,7 @@ def down_episodes(rows):
                 "confidence": round(sum(x[2] for x in cur) / len(cur) * (1 - 0.5 ** len(cur)), 2),
                 "alt_drop_m": round(sum(drops) / len(drops), 2) if drops else None,
                 "p_rest": round(p_rest, 2), "p_eating": round(1 - p_rest, 2),
+                "source": "accelerometer" if rest + graze > 0 else "bout length",
             })
         cur = [item] if item and item[2] >= 0.5 else []
     return eps
@@ -638,7 +642,9 @@ def covered(lat, lon, radios):
     return any(haversine_m(lat, lon, a, b) <= r for a, b, r in radios)
 
 
-ALERT_CLOSE_S = 600  # an alert closes once its condition has been gone this long (no flapping)
+ALERT_CLOSE_S = 60  # an alert closes once its condition has been gone this long (no flapping)
+DEAD_COLLAR_S = 1800  # inside a perimeter, only this much silence makes her missing (dead collar)
+MISSING_MIN_S = 180  # never call a cow missing for less than 3 min of silence
 MISSING_SILENCE = 3  # missing after this many expected report intervals with no data
 SLEEP_DEFAULT = {"radius_m": 40, "from": "21:00", "to": "06:00"}
 
@@ -646,6 +652,11 @@ SLEEP_DEFAULT = {"radius_m": 40, "from": "21:00", "to": "06:00"}
 def _minutes(hhmm):
     h, m = str(hhmm).split(":")
     return int(h) * 60 + int(m)
+
+
+# test controls shared by the dashboard and the simulator (in memory, gone on restart):
+# live = the cow open in the dashboard (the sim sends her every second); clock = force "day"/"night" for sleep logic
+SIM = {"live": None, "live_until": 0, "clock": None}
 
 
 def in_window(now_min, frm, to):
@@ -822,7 +833,7 @@ def timeline(rows):
                    "readings": b - a + 1, "down": None, "i0": idx(start), "i1": idx(end)}
             if over and sum(o for o, _ in over) >= 0.5 * max(end - start, 1):
                 e = max(over, key=lambda t: t[0])[1]
-                seg["down"] = {k: e[k] for k in ("p_rest", "p_eating", "confidence", "alt_drop_m")}
+                seg["down"] = {k: e[k] for k in ("p_rest", "p_eating", "confidence", "alt_drop_m", "source")}
             segs.append(seg)
         else:
             # a move runs from the previous stay's departure to the next stay's arrival
@@ -968,6 +979,9 @@ class Store:
         now = time.time()
         lt = time.localtime(now)
         now_min = lt.tm_hour * 60 + lt.tm_min
+        if SIM["clock"]:  # forced from the sim: night = start of the sleep window, day = noon
+            fr = {**SLEEP_DEFAULT, **((sleeps[0].get("props") or {}) if sleeps else {})}["from"]
+            now_min = int(fr[:2]) * 60 + int(fr[3:5]) if SIM["clock"] == "night" else 12 * 60
         health = self.health(sleeps)
         night = False  # sleep time at any sleeping point (the default window when there are none)
         for pr in [{**SLEEP_DEFAULT, **(f.get("props") or {})} for f in sleeps] or [SLEEP_DEFAULT]:
@@ -986,12 +1000,17 @@ class Store:
             mine = pts.get(c["collar_id"], [])
             c["dist_24h_m"] = round(track_distance_m(mine))
             # missing: last position outside every linked signal area, or the collar went quiet
-            gaps = sorted(b[0] - a[0] for a, b in zip(mine[-20:], mine[-19:]))
-            expected = gaps[len(gaps) // 2] if gaps else 300
+            # her slow cadence (90th pct of recent gaps), so a burst of fast/live readings or a changed
+            # interval never makes a normal report look late
+            gaps = sorted(b[0] - a[0] for a, b in zip(mine[-50:], mine[-49:]))
+            expected = gaps[int(len(gaps) * 0.9)] if gaps else 300
             reasons = []
-            if c["last_lat"] is not None and radios and not covered(c["last_lat"], c["last_lon"], radios):
+            # inside a perimeter she is where she should be: never missing (only a long-dead collar counts)
+            fenced = c["last_lat"] is not None and inside_perimeters(c["last_lat"], c["last_lon"], perims) is True
+            if not fenced and c["last_lat"] is not None and radios and not covered(c["last_lat"], c["last_lon"], radios):
                 reasons.append("outside signal range")
-            if c["ts"] and now - c["ts"] > max(MISSING_SILENCE * expected + 30, 60):
+            silence = DEAD_COLLAR_S if fenced else max(MISSING_SILENCE * expected + 30, MISSING_MIN_S)
+            if c["ts"] and now - c["ts"] > silence:
                 reasons.append(f"no data for {int((now - c['ts']) // 60)} min")
             c["missing"] = bool(reasons)
             c["missing_reason"] = ", ".join(reasons) or None
@@ -1021,7 +1040,9 @@ class Store:
                 active[(cid, a["kind"])] = a
         open_ = self.sync_alerts(active, int(now))
         for c in rows:
-            c["alerts"] = sorted((a for a in open_ if a["collar_id"] == c["collar_id"]),
+            # her colour = what is wrong right now; the inbox keeps the ALERT_CLOSE_S grace
+            c["alerts"] = sorted((a for a in open_ if a["collar_id"] == c["collar_id"]
+                                  and (c["collar_id"], a["kind"]) in active),
                                  key=lambda a: -SEVERITY_RANK[a["severity"]])
             c["status"] = status_of(c["alerts"])
         return rows
@@ -1069,7 +1090,7 @@ class Store:
                 raise LookupError
 
     def timeline(self, cid, since):
-        return timeline(self.q("SELECT ts, fix, lat, lon, alt, hdop FROM reading "
+        return timeline(self.q("SELECT ts, fix, lat, lon, alt, hdop, rest_s, graze_s FROM reading "
                                "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since)))
 
     def perimeters(self):
@@ -1080,7 +1101,7 @@ class Store:
                       "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since))
 
     def episodes(self, cid, since):
-        return down_episodes(self.q("SELECT ts, fix, lat, lon, alt, hdop FROM reading "
+        return down_episodes(self.q("SELECT ts, fix, lat, lon, alt, hdop, rest_s, graze_s FROM reading "
                                     "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since)))
 
     def daily(self, cid, days):
@@ -1271,6 +1292,15 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"{'new' if new else 'dup'} {r['collar_id']} seq={r['seq']} "
                       f"fix={bool(r['fix'])} t={r['temp_c']} batt={r['batt_mv']}", flush=True)
                 return self.send_json(201 if new else 200, {"ok": True, "duplicate": not new})
+            if parts == ["api", "sim"]:
+                if method == "PUT":
+                    b = self.read_json()
+                    if "live" in b:
+                        SIM["live"], SIM["live_until"] = b["live"], time.time() + 30
+                    if "clock" in b and b["clock"] in (None, "day", "night"):
+                        SIM["clock"] = b["clock"]
+                return self.send_json(200, {"live": SIM["live"] if SIM["live_until"] > time.time() else None,
+                                            "clock": SIM["clock"]})
             if method == "GET" and parts == ["api", "farm"]:
                 farm = json.loads(FARM_FILE.read_text())
                 return self.send_json(200, {k: farm[k] for k in ("name", "center", "tiles")})

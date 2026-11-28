@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CowTie</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=29">
 </head>
 <body>
 <header>
@@ -24,7 +24,9 @@
   </aside>
   <div id="map-wrap">
     <div id="map"></div>
-    <div id="toolbar">
+    <section id="daily-bar" hidden><div class="scroll"><table id="daily"></table></div></section>
+    <div id="toolbar" class="collapsed">
+      <button id="tb-toggle" aria-expanded="false">Toolbar <span class="arr">›</span></button>
       <label><input type="checkbox" id="t-cows" checked> Cows</label>
       <label><input type="checkbox" id="t-heat" checked> Heatmap</label>
       <select id="t-heat-hours" title="Heatmap period">
@@ -53,11 +55,9 @@
     <div id="d-status"></div>
     <h3>Today compared with normal</h3>
     <div id="d-metrics"></div>
-    <h3>Last 30 days</h3>
-    <svg id="h-chart" viewBox="0 0 300 150"></svg>
-    <p class="legend"><span style="color:#2f6bff">━ rest</span> <span style="color:#555">━ graze</span>
-      <span style="color:#ff5a36">━ walk</span> <span style="color:#c0502f">━ temp</span>
-      <span>▲ alert</span> <span>● log entry</span></p>
+    <h3>Last 30 days <small class="muted">(daily totals, up to yesterday)</small></h3>
+    <div id="h-chart" class="chart"></div>
+    <p class="legend"><span>▲ alert</span> <span>■ log entry</span> <span>hover for values</span></p>
     <h3>Where she's been
       <select id="path-hours" title="Path window">
         <option value="2">last 2 h</option>
@@ -78,7 +78,7 @@
       <span class="dash"></span> no data</p>
     <ol id="itin"></ol>
     <h3>Collar temperature, 24 h</h3>
-    <svg id="temp-chart" viewBox="0 0 300 80" preserveAspectRatio="none"></svg>
+    <div id="temp-chart" class="chart"></div>
     <h3>Health log</h3>
     <form id="hlog">
       <select name="kind">
@@ -100,12 +100,10 @@
       <label>Notes <textarea name="notes" rows="2"></textarea></label>
       <button>Save</button>
     </form>
-    <h3>Daily</h3>
-    <table id="daily"><thead><tr><th>Day</th><th>Distance</th><th>Down / bouts</th><th title="accelerometer hours: resting / grazing / walking">Rest / graze / walk h</th><th title="GPS: time at a sleeping point">Sleep area</th><th>Avg °C</th><th>Milk</th></tr></thead><tbody></tbody></table>
   </section>
 </main>
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/leaflet-heat.js"></script>
-<script src="app.js?v=7"></script>
+<script src="app.js?v=29"></script>
 </body>
 </html>

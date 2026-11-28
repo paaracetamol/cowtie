@@ -61,7 +61,18 @@ def linked_radios(radios):
 STAY_OUT_CHANCE = 0.08  # chance a cow ignores the sleeping point on a given night (gets reported)
 
 
+CLOCK = {"mode": None}  # `time day|night|auto`: force the sleep window on or off
+
+
+def put_json(server, path, body):
+    req = urllib.request.Request(server.rstrip("/") + path, method="PUT", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json"})
+    urllib.request.urlopen(req, timeout=3).close()
+
+
 def in_window(t, frm, to):
+    if CLOCK["mode"]:
+        return CLOCK["mode"] == "night"
     lt = time.localtime(t)
     now = lt.tm_hour * 60 + lt.tm_min
     a, b = (int(x.split(":")[0]) * 60 + int(x.split(":")[1]) for x in (frm, to))
@@ -432,6 +443,7 @@ class Herd:
         self.lock = threading.Lock()
         self.last_ts = {}
         self.next_sync = 0.0
+        self.live, self.next_live = None, 0.0
         self.sync_features()
         self.known = known_cows(args.server)  # continue where each cow was, no teleport on restart
         self.add(args.cows)
@@ -520,22 +532,40 @@ class Herd:
             self.last_ts[c.id] = now
         print("backfill done", flush=True)
 
+    def poll_live(self):
+        """Which cow the dashboard has open: she reports every second."""
+        self.next_live = time.time() + 1
+        try:
+            with urllib.request.urlopen(self.a.server.rstrip("/") + "/api/sim", timeout=2) as r:
+                st = json.load(r)
+            if st.get("clock") != CLOCK["mode"]:  # server restarted: tell it our forced time again
+                put_json(self.a.server, "/api/sim", {"clock": CLOCK["mode"]})
+        except (urllib.error.URLError, OSError, ValueError):
+            return
+        live = st.get("live")
+        if live != self.live and live in self.cows:
+            self.cows[live].next_due = 0  # start now
+        self.live = live
+
     def tick(self):
         now = time.time()
         if now >= self.next_sync:
             self.sync_features()
+        if now >= getattr(self, "next_live", 0):
+            self.poll_live()
         with self.lock:
             due = [c for c in self.cows.values() if c.next_due <= now]
         for c in due:
             c.step(now - self.last_ts[c.id], now)
             self.last_ts[c.id] = now
-            c.next_due = now + self.a.interval * self.rng.uniform(0.95, 1.05)
+            live = c.id == getattr(self, "live", None)
+            c.next_due = now + (1 if live else self.a.interval * self.rng.uniform(0.95, 1.05))
             if c.offline:
                 c.counts = [0.0, 0.0, 0.0]  # dead collar: no reading, no counting
                 continue
             c.pending.append(c.reading(now))
             del c.pending[:-500]  # bounded buffer, oldest lost first
-            if self.in_wifi(c):  # --wifi: only upload near the house router, like the real PoC collar
+            if live or self.in_wifi(c):  # live always sends; --wifi: only upload near the house router, like the real PoC collar
                 flush(self.a.server, c)
 
 
@@ -555,6 +585,7 @@ HELP = """commands (ID = SIM-0003 or just 3, 'all' works too):
   battlow ID           collar battery drops to 3.42 V
   well ID              clear heat / lame / calving / isolate / cast / collar-off / sick
   heatwave on|off      the whole herd's collars run ~2.5 C warmer
+  time day|night|auto  force sleep time on/off for the herd and the server (auto = real clock)
   add N                add N new cows (spread over the perimeters)
   perimeters           list perimeters and how many cows are in each (alias: zones)
   move ID P            put cow(s) in perimeter P (number from `perimeters`)
@@ -624,6 +655,9 @@ def repl(herd, stop):
         elif cmd == "heatwave":
             herd.farm["heatwave"] = not args or args[0] != "off"
             print(f"heatwave {'on' if herd.farm['heatwave'] else 'off'}")
+        elif cmd == "time" and args and args[0] in ("day", "night", "auto"):
+            CLOCK["mode"] = None if args[0] == "auto" else args[0]
+            print(f"time {args[0]} (the server follows within a second)")
         elif cmd in ("perimeters", "zones"):
             herd.sync_features()
             for zid, z in herd.farm["zones"].items():
@@ -651,7 +685,7 @@ def main():
     ap.add_argument("--server", default="http://127.0.0.1:8000",
                     help="server base URL, e.g. http://192.168.1.20:8000 from another PC")
     ap.add_argument("--cows", type=int, default=10)
-    ap.add_argument("--interval", type=float, default=300, help="seconds between readings per cow (real collar: 300)")
+    ap.add_argument("--interval", type=float, default=60, help="seconds between readings per cow (the cow open in the dashboard: 1 s)")
     ap.add_argument("--backfill", type=float, default=0, help="hours of history to send at start-up")
     ap.add_argument("--interval-backfill", type=float, default=300, help="reading interval used for backfill")
     ap.add_argument("--center", default=None, help="farm centre lat,lon (default: ask the server)")
