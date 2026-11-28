@@ -1,0 +1,84 @@
+{
+  "name": "Lezíria pasture (Companhia das Lezírias, Samora Correia, PT)",
+  "center": [38.902122, -8.904591],
+  "tiles": {
+    "source": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "attribution": "Imagery © Esri, Maxar, Earthstar Geographics",
+    "min_zoom": 13,
+    "max_zoom": 18,
+    "radius_m": 1200
+  },
+  "features": [
+    {
+      "kind": "river",
+      "geom": "line",
+      "name": "River channel",
+      "coords": [
+        [38.908133, -8.908024],
+        [38.906129, -8.909054],
+        [38.904126, -8.91017],
+        [38.901788, -8.911028],
+        [38.89945, -8.911285],
+        [38.89611, -8.911028],
+        [38.893438, -8.910599],
+        [38.891033, -8.909998]
+      ],
+      "props": {"width_m": 35}
+    },
+    {
+      "kind": "perimeter",
+      "geom": "polygon",
+      "name": "Perimeter A (north)",
+      "props": {"margin_m": 15},
+      "coords": [
+        [38.9074, -8.9068],
+        [38.9074, -8.9012],
+        [38.9038, -8.901],
+        [38.9036, -8.908]
+      ]
+    },
+    {
+      "kind": "perimeter",
+      "geom": "polygon",
+      "name": "Perimeter B (south)",
+      "props": {"margin_m": 15},
+      "coords": [
+        [38.901, -8.9086],
+        [38.901, -8.9013],
+        [38.8978, -8.9033],
+        [38.8972, -8.9082]
+      ]
+    },
+    {
+      "kind": "house",
+      "geom": "point",
+      "name": "House (Wi-Fi router)",
+      "props": {"range_m": 200},
+      "coords": [
+        [38.9077, -8.8998]
+      ]
+    },
+    {
+      "kind": "tower",
+      "geom": "point",
+      "name": "Signal tower 1 (future)",
+      "props": {"range_m": 400},
+      "coords": [
+        [38.90414, -8.90285]
+      ]
+    },
+    {
+      "kind": "sleep",
+      "geom": "point",
+      "name": "Sleeping area (barn)",
+      "props": {
+        "radius_m": 40,
+        "from": "21:00",
+        "to": "06:00"
+      },
+      "coords": [
+        [38.9066, -8.9012]
+      ]
+    }
+  ]
+}

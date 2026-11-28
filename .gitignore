@@ -1,0 +1,4 @@
+*.db
+__pycache__/
+.playwright-mcp/
+server/static/tiles/

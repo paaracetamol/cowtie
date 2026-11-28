@@ -1,0 +1,66 @@
+{
+ "scale": [
+  0.1602,
+  0.2453,
+  0.1361,
+  1.0346,
+  1.0578
+ ],
+ "centroids": {
+  "grazing": [
+   0.2716,
+   0.6548,
+   0.6665,
+   1.7463,
+   1.8638
+  ],
+  "resting": [
+   0.334,
+   0.2043,
+   0.8933,
+   -0.1061,
+   -0.0547
+  ],
+  "walking": [
+   0.2086,
+   0.2937,
+   0.9084,
+   1.1227,
+   1.1039
+  ]
+ },
+ "rate_hz": 10,
+ "window": 50,
+ "features": [
+  "abs_gx",
+  "abs_gy",
+  "abs_gz",
+  "log_spread",
+  "log_activity"
+ ],
+ "loco": {
+  "accuracy": 0.896,
+  "f1": {
+   "grazing": 0.936,
+   "resting": 0.94,
+   "walking": 0.625
+  },
+  "confusion": {
+   "grazing": {
+    "grazing": 1482,
+    "resting": 1,
+    "walking": 140
+   },
+   "resting": {
+    "grazing": 13,
+    "resting": 2759,
+    "walking": 275
+   },
+   "walking": {
+    "grazing": 47,
+    "resting": 66,
+    "walking": 440
+   }
+  }
+ }
+}
