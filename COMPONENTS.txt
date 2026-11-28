@@ -1,0 +1,94 @@
+CowTie - hardware components
+============================
+Hardware: fill in one block per component. Software depends on the PINS,
+INTERFACE and POWER fields - please don't leave them empty.
+Measured values beat datasheet values; mark which is which.
+
+Template (copy for each part):
+------------------------------
+Name / part number :
+Role               :
+Qty                :
+Interface          : (I2C addr / SPI / UART baud / ADC / GPIO)
+ESP32 pins         :
+Supply voltage     :
+Current active     :            (datasheet | measured)
+Current sleep/off  :            (datasheet | measured)
+Can be power-gated?: (yes/no, how)
+Price / supplier   :
+Datasheet link     :
+Notes              :
+
+
+--- 1. Microcontroller ---
+Name / part number : ESP32 (exact board/module: ?)
+Role               : main MCU, Wi-Fi
+Qty                : 1
+Interface          : -
+ESP32 pins         : -
+Supply voltage     : 3.3 V
+Current active     :
+Current sleep/off  :
+Can be power-gated?: -
+Price / supplier   :
+Datasheet link     :
+Notes              : dev board or bare module?
+
+--- 2. Battery ---
+Name / part number : Li-ion 3.7 V 2600 mAh (cell model: ?)
+Role               : power
+Qty                : 1
+Interface          : battery voltage divider -> ADC pin ?
+ESP32 pins         :
+Supply voltage     : 3.0 - 4.2 V
+Current active     : -
+Current sleep/off  : -
+Can be power-gated?: -
+Price / supplier   :
+Datasheet link     :
+Notes              : protection circuit? charger?
+
+--- 3. 3.3 V regulator ---
+Name / part number : ?
+Role               : battery -> 3.3 V
+Qty                : 1
+Interface          : -
+ESP32 pins         : -
+Supply voltage     :
+Current active     :
+Current sleep/off  : (quiescent current, important)
+Can be power-gated?: -
+Price / supplier   :
+Datasheet link     :
+Notes              :
+
+--- 4. GNSS module ---
+Name / part number : ?
+Role               : position, altitude, time
+Qty                : 1
+Interface          : UART (baud ?)
+ESP32 pins         : TX:   RX:   (enable/power pin?)
+Supply voltage     :
+Current active     :
+Current sleep/off  :
+Can be power-gated?: (backup pin V_BCKP? battery for it?)
+Price / supplier   :
+Datasheet link     :
+Notes              : antenna type
+
+--- 5. NTC thermistor ---
+Name / part number : ? (R25 = ?, beta = ?)
+Role               : skin/air temperature
+Qty                : 1
+Interface          : ADC, divider with fixed resistor (value ?)
+ESP32 pins         : ADC:   divider power GPIO (if any):
+Supply voltage     :
+Current active     :
+Current sleep/off  :
+Can be power-gated?:
+Price / supplier   :
+Datasheet link     :
+Notes              :
+
+--- Optional / later ---
+(accelerometer e.g. LIS3DH/MPU6050, LoRa e.g. SX1262, solar panel, buzzer/LED)
