@@ -149,6 +149,14 @@ assert sleep_status(38.9002, -8.9, bed, 23 * 60) is True       # ~22 m from the 
 assert sleep_status(38.902, -8.9, bed, 23 * 60) is False       # ~220 m away at night: out in the open
 assert sleep_status(38.902, -8.9, bed, 12 * 60) is None        # daytime: not checked
 assert sleep_status(38.902, -8.9, [], 23 * 60) is None         # no sleeping points: not checked
+# a sleeping point outside the fence is an allowed area at any hour; elsewhere outside is still outside
+st = Store(":memory:")
+st.save_feature(parse_feature({"kind": "perimeter", "geom": "polygon", "coords": [[38.9, -8.9], [38.9, -8.899], [38.901, -8.899], [38.901, -8.9]]}))
+st.save_feature(parse_feature({"kind": "sleep", "geom": "point", "coords": [[38.91, -8.9]], "props": {"radius_m": 50}}))
+st.insert(parse_reading({**example, "collar_id": "BED", "ts": now, "lat": 38.9101, "lon": -8.9}))
+st.insert(parse_reading({**example, "collar_id": "AWAY", "ts": now, "lat": 38.92, "lon": -8.9}))
+o = {c["collar_id"]: c["outside"] for c in st.cows()}
+assert o == {"BED": False, "AWAY": True}, o
 print("ok sleep")
 
 # heatmap counts TIME, not readings: 1 fix then 30 min away beats 20 fixes 10 s apart elsewhere

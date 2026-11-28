@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CowTie</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <header>
@@ -18,9 +18,8 @@
     <div id="tabs"><button data-tab="cows" class="on">Cows</button><button data-tab="alerts">Alerts <span id="alert-count"></span></button></div>
     <ul id="cows"></ul>
     <div id="alerts-pane" hidden>
-      <label class="muted"><input type="checkbox" id="a-closed"> show closed (7 days)</label>
+      <label class="muted"><input type="checkbox" id="a-closed"> Show closed</label>
       <ul id="alerts"></ul>
-      <p class="muted">Your verdicts (real / false / known reason) are kept and used to retune the alerts.</p>
     </div>
   </aside>
   <div id="map-wrap">
@@ -52,11 +51,11 @@
     <button id="close" aria-label="Close">×</button>
     <h2 id="d-title"></h2>
     <div id="d-status"></div>
-    <h3>Today vs her usual</h3>
+    <h3>Today compared with normal</h3>
     <div id="d-metrics"></div>
     <h3>Last 30 days</h3>
     <svg id="h-chart" viewBox="0 0 300 150"></svg>
-    <p class="legend"><span style="color:#2f6bff">━ rest</span> <span style="color:#2e9e4f">━ graze</span>
+    <p class="legend"><span style="color:#2f6bff">━ rest</span> <span style="color:#555">━ graze</span>
       <span style="color:#ff5a36">━ walk</span> <span style="color:#c0502f">━ temp</span>
       <span>▲ alert</span> <span>● log entry</span></p>
     <h3>Where she's been
@@ -78,10 +77,8 @@
       <span class="num" style="background:#e9e9e9">3</span> standing
       <span class="dash"></span> no data</p>
     <ol id="itin"></ol>
-    <p class="muted">"Down" is guessed from GNSS: the collar stops and drops ~0.8 m. Short bouts lean eating/ruminating, long bouts rest.</p>
-    <h3>Temperature, last 24 h</h3>
+    <h3>Collar temperature, 24 h</h3>
     <svg id="temp-chart" viewBox="0 0 300 80" preserveAspectRatio="none"></svg>
-    <p class="muted">Collar NTC: skin/air temperature, not body temperature.</p>
     <h3>Health log</h3>
     <form id="hlog">
       <select name="kind">
@@ -95,7 +92,6 @@
       <button>Add</button>
     </form>
     <ul id="hlog-list"></ul>
-    <p class="muted">Milk counts toward her health check: log each milking or the day total (same-day entries add up).</p>
     <h3>Profile</h3>
     <form id="profile">
       <label>Name <input name="name"></label>
@@ -110,6 +106,6 @@
 </main>
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/leaflet-heat.js"></script>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>

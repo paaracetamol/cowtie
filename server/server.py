@@ -997,7 +997,9 @@ class Store:
             c["missing_reason"] = ", ".join(reasons) or None
             # sleep time and not at a sleeping point = left out in the open
             c["out_at_night"] = sleep_status(c["last_lat"], c["last_lon"], sleeps, now_min) is False
+            # a sleeping point is an allowed area at any hour (it may sit outside the fence)
             c["outside"] = (inside_perimeters(c["last_lat"], c["last_lon"], perims) is False
+                            and not at_sleeping_point(c["last_lat"], c["last_lon"], sleeps)
                             if c["last_lat"] is not None else None)
             c["near_river_night"] = bool(night and c["last_lat"] is not None
                                          and near_river(c["last_lat"], c["last_lon"], rivers))

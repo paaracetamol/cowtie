@@ -73,7 +73,8 @@ let cows = [], selected = null, selectedTs = null;
   $("#farm-name").textContent = farm.name;
   const r = farm.tiles.radius_m, [lat, lon] = farm.center; // only request tiles that were downloaded
   const dLat = r / 111320, dLon = r / (111320 * Math.cos(lat * Math.PI / 180));
-  map = L.map("map", { minZoom: farm.tiles.min_zoom, maxZoom: 20 }).setView(farm.center, 16);
+  map = L.map("map", { minZoom: farm.tiles.min_zoom, maxZoom: 20, zoomControl: false }).setView(farm.center, 16);
+  L.control.zoom({ position: "bottomleft" }).addTo(map); // top-left edge belongs to the toolbar
   // same imagery online, underneath: fills the window beyond the downloaded square (offline: local tiles only)
   if (farm.tiles.source) L.tileLayer(farm.tiles.source, { maxNativeZoom: 19, maxZoom: 20 }).addTo(map);
   L.tileLayer("tiles/{z}/{x}/{y}.jpg", { // downloaded by server/fetch_tiles.py
@@ -188,7 +189,6 @@ function refreshMarkerClasses() { // only touch the DOM when a marker's look act
 }
 
 const RANK = { act: 0, watch: 1, ok: 2 };
-const STATUS_TXT = { act: "Act now", watch: "Watch", ok: "OK" };
 function renderList() { // update rows in place: no rebuild, so clicks never land on a vanishing element
   const ul = $("#cows");
   // animals that need something first: act, then watch, then the rest by name
@@ -200,8 +200,8 @@ function renderList() { // update rows in place: no rebuild, so clicks never lan
     const st = c.status || "ok", top = (c.alerts || [])[0];
     li.className = [isStale(c) && "stale", c.fix === 0 && "nofix", c.outside && "outside", c.missing && "missing",
       c.collar_id === selected && "sel", `s-${st}`].filter(Boolean).join(" ");
-    const html = `<div class="name"><span class="st ${st}">${STATUS_TXT[st]}</span>${esc(label(c))}</div>
-      ${top ? `<div class="todo"><b>${esc(top.title)}</b>${c.alerts.length > 1 ? ` (+${c.alerts.length - 1} more)` : ""}<br>→ ${esc(top.action)}</div>` : ""}
+    const html = `<div class="name">${esc(label(c))}</div><div class="word">${st === "act" ? "Act now" : st === "watch" ? "Watch" : "OK"}</div>
+      ${top ? `<div class="todo ${st}">${esc(top.title)}${c.alerts.length > 1 ? ` (+${c.alerts.length - 1} more)` : ""}</div>` : ""}
       <div class="meta">${ago(c.ts)} · ${c.temp_c ?? "–"} °C · ${km(c.dist_24h_m)} today · ${c.batt_mv ? (c.batt_mv / 1000).toFixed(2) + " V" : "–"}</div>`;
     if (li._html !== html) { li.innerHTML = html; li._html = html; }
   });
@@ -215,8 +215,8 @@ async function loadAlerts() {
   $("#alert-count").textContent = open.length || "";
   const show = $("#a-closed").checked ? alertsList : alertsList.filter((a) => !a.closed);
   const html = show.map((a) => `<li data-cow="${esc(a.collar_id || "")}" class="s-${a.severity}${a.closed ? " closed" : ""}">
-      <span class="st ${a.severity}">${a.severity}</span><b>${esc(a.title)}</b> · ${esc(a.name || a.collar_id || "Herd")}
-      <div class="muted">${esc(a.reason)}</div><div class="todo">→ ${esc(a.action)}</div>
+      <div class="name">${esc(a.name || a.collar_id || "Herd")}</div><div class="todo ${a.severity}">${esc(a.title)}</div>
+      <div class="meta">${esc(a.reason)}. ${esc(a.action)}</div>
       <div class="muted">opened ${ago(a.opened)}${a.closed ? ` · closed ${ago(a.closed)}` : ""}</div>
       <div class="acts">${[["real", "Real"], ["false", "False alarm"], ["known", "Known reason"]].map(([v, t]) =>
         `<button data-alert="${a.id}" data-v="${v}" class="${a.verdict === v ? "on" : ""}">${t}</button>`).join("")}</div></li>`).join("")
@@ -231,8 +231,8 @@ function renderStatus() { // the first thing in her panel: is she OK, and what t
   if (!c) return;
   const st = c.status || "ok", el = $("#d-status");
   el.className = st;
-  const html = `<b><span class="st ${st}">${STATUS_TXT[st]}</span>${st === "ok" ? "She's fine. Nothing to do." : st === "act" ? "Go and see her now" : "Keep an eye on her today"}</b>`
-    + (c.alerts || []).map((a) => `<p><b>${esc(a.title)}</b>: ${esc(a.reason)}<br>→ ${esc(a.action)}${a.verdict ? ` <i>(marked ${a.verdict})</i>` : ""}</p>`).join("");
+  const html = `<b>${st === "ok" ? "She's fine. Nothing to do." : st === "act" ? "Go and see her now" : "Keep an eye on her today"}</b>`
+    + (c.alerts || []).map((a) => `<p><b>${esc(a.title)}</b>: ${esc(a.reason)}. ${esc(a.action)}${a.verdict ? ` <i>(marked ${a.verdict})</i>` : ""}</p>`).join("");
   if (el._html !== html) { el.innerHTML = html; el._html = html; }
 }
 
@@ -249,7 +249,7 @@ function renderTimeline() { // 30 days: metric trends + alerts (▲) + health lo
       `${x(dayT(d))},${(y0 + h - (hi > lo ? (d[key] - lo) / (hi - lo) : 0.5) * h).toFixed(1)}`).join(" ")}"/>`;
   };
   const mine = alertsList.filter((a) => a.collar_id === selected || a.collar_id == null);
-  let out = line("rest_h", "#2f6bff", 5, 25) + line("graze_h", "#2e9e4f", 35, 25) + line("walk_h", "#ff5a36", 65, 25)
+  let out = line("rest_h", "#2f6bff", 5, 25) + line("graze_h", "#555", 35, 25) + line("walk_h", "#ff5a36", 65, 25)
     + line("temp_avg", "#c0502f", 95, 20);
   for (let d = 0; d <= 30; d += 7) out += `<text x="${x(now - d * 86400)}" y="${H - 2}" text-anchor="middle">${d ? `-${d}d` : "now"}</text>`;
   out += mine.map((a) => `<path d="M${x(a.opened)} 120l-4 7h8z" fill="${a.severity === "act" ? "#c62828" : "#e08a00"}"
