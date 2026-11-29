@@ -52,19 +52,10 @@
     {
       "kind": "house",
       "geom": "point",
-      "name": "House (Wi-Fi router)",
-      "props": {"range_m": 200},
+      "name": "House (LoRa gateway)",
+      "props": {"range_m": 5000},
       "coords": [
         [38.9077, -8.8998]
-      ]
-    },
-    {
-      "kind": "tower",
-      "geom": "point",
-      "name": "Signal tower 1 (future)",
-      "props": {"range_m": 400},
-      "coords": [
-        [38.90414, -8.90285]
       ]
     },
     {

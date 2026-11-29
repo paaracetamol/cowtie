@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CowTie</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=29">
+<link rel="stylesheet" href="style.css?v=37">
 </head>
 <body>
 <header>
@@ -36,14 +36,15 @@
       </select>
       <label title="Selecting a cow switches this on"><input type="checkbox" id="t-heat-sel"> Selected cow only</label>
       <label><input type="checkbox" id="t-feat" checked> Boundaries</label>
-      <label title="Wi-Fi / signal tower coverage and links"><input type="checkbox" id="t-signal"> Signal</label>
+      <label title="LoRa gateway coverage around the house"><input type="checkbox" id="t-signal"> Coverage</label>
+      <label title="Side labels: alerts, and what each simulated cow is doing"><input type="checkbox" id="t-labels" checked> Labels</label>
+      <label title="Pixel-art cows instead of dots"><input type="checkbox" id="t-icons"> Icons</label>
       <button id="t-edit">Edit boundaries</button>
       <div id="edit-tools" hidden>
         <button data-new="perimeter" data-geom="polygon">+ Perimeter</button>
         <button data-new="river" data-geom="line">+ River</button>
-        <button data-new="house" data-geom="point">+ House</button>
+        <button data-new="house" data-geom="point" title="The LoRa gateway (range_m, default 5 km)">+ House</button>
         <button data-new="sleep" data-geom="point" title="Where the cows should spend the night">+ Sleeping point</button>
-        <button data-new="tower" data-geom="point" title="Future idea: a relay that forwards collar signals to the house router">+ Signal tower</button>
         <button id="t-finish" hidden>Finish</button>
         <p class="hint" id="edit-hint">Drag a node to move it · click a ◦ midpoint to add one · right-click a node to delete it · click a shape to rename or delete it</p>
       </div>
@@ -53,15 +54,14 @@
     <button id="close" aria-label="Close">×</button>
     <h2 id="d-title"></h2>
     <div id="d-status"></div>
-    <h3>Today compared with normal</h3>
-    <div id="d-metrics"></div>
     <h3>Last 30 days <small class="muted">(daily totals, up to yesterday)</small></h3>
     <div id="h-chart" class="chart"></div>
     <p class="legend"><span>▲ alert</span> <span>■ log entry</span> <span>hover for values</span></p>
     <h3>Where she's been
       <select id="path-hours" title="Path window">
+        <option value="bed" selected>since the sleeping area</option>
         <option value="2">last 2 h</option>
-        <option value="6" selected>last 6 h</option>
+        <option value="6">last 6 h</option>
         <option value="24">last 24 h</option>
       </select>
     </h3>
@@ -104,6 +104,6 @@
 </main>
 <script src="vendor/leaflet.js"></script>
 <script src="vendor/leaflet-heat.js"></script>
-<script src="app.js?v=29"></script>
+<script src="app.js?v=40"></script>
 </body>
 </html>

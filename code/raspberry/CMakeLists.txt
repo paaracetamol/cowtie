@@ -60,3 +60,13 @@ target_link_libraries(neecathon
 
 pico_add_extra_outputs(neecathon)
 
+
+add_executable(blink blink.c)
+target_link_libraries(blink pico_stdlib pico_cyw43_arch_none)
+pico_add_extra_outputs(blink)
+
+add_executable(collar collar.c)
+target_include_directories(collar PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+target_link_libraries(collar pico_stdlib pico_cyw43_arch_lwip_threadsafe_background)
+pico_enable_stdio_usb(collar 1)
+pico_add_extra_outputs(collar)

@@ -16,8 +16,10 @@ import time
 import urllib.error
 import urllib.request
 
-NAMES = ["Mimosa", "Estrela", "Bonita", "Malhada", "Flor", "Luna", "Bela", "Docinha",
-         "Pintada", "Rosa", "Margarida", "Nina", "Clara", "Brisa", "Amora", "Canela"]
+NAMES = ["Otis", "Miltank", "Clarabelle", "Ferdinanda", "Motorbread", "Ant", "Kentucky", "Angus", "Bonita",
+         "Estrelinha", "Docinha",
+         "Mimosa", "Estrela", "Malhada", "Flor", "Luna", "Bela", "Pintada", "Rosa", "Margarida", "Nina", "Clara",
+         "Brisa", "Amora", "Canela"]
 BREEDS = ["Holstein", "Jersey", "Mertolenga", "Alentejana", "Limousin", "Brown Swiss"]
 
 # state: (speed m/s range, typical duration s range)
@@ -43,19 +45,11 @@ CALVING_RESTLESS_S = 6 * 3600  # restless first, then she walks off alone and li
 
 
 def linked_radios(radios):
-    """[(kind, x, y, range)] -> (x, y, range) of houses + towers that can reach a house, directly or via other towers.
-    A link works if the two are within either one's range. Signal towers are a future idea, simulated here."""
-    linked = [r for r in radios if r[0] == "house"]
-    rest = [r for r in radios if r[0] == "tower"]
-    grew = True
-    while grew:
-        grew = False
-        for t in rest[:]:
-            if any(math.hypot(t[1] - o[1], t[2] - o[2]) <= max(t[3], o[3]) for o in linked):
-                linked.append(t)
-                rest.remove(t)
-                grew = True
-    return [r[1:] for r in linked]
+    """[(kind, x, y, range)] -> (x, y, range) of the house LoRa gateways (relay towers are gone: LoRa reaches km)."""
+    return [r[1:] for r in radios if r[0] == "house"]
+
+
+LORA_RANGE_M = 5000  # same default as the server's
 
 
 STAY_OUT_CHANCE = 0.08  # chance a cow ignores the sleeping point on a given night (gets reported)
@@ -119,7 +113,8 @@ class Cow:
         self.rng = rng
         self.farm = farm
         self.id = f"SIM-{n:04d}"
-        self.name = rng.choice(NAMES) + (f" {n}" if n >= len(NAMES) else "")
+        # each collar number gets its own name (no repeats within 16 cows; past that, the name plus the number)
+        self.name = NAMES[(n - 1) % len(NAMES)] + (f" {n}" if n > len(NAMES) else "")
         self.breed = rng.choice(BREEDS)
         self.zone_id = None  # set by assign_zone(); None = the circle of --radius around the centre
         r = farm["radius"] * math.sqrt(rng.random()) * 0.8
@@ -273,10 +268,13 @@ class Cow:
             if self.cast:
                 continue
             spot = None if self.escaped or self.iso_spot or self.restless_now() else self.sleep_spot(t)
+            self._mode = None
             if spot:  # sleep time: walk to the sleeping point, then lie down there until morning
                 sx, sy, r = spot
                 d = math.hypot(sx - self.x, sy - self.y)
+                self._mode = "going to sleep area"
                 if d <= r * 0.6:
+                    self._mode = "sleeping"
                     self.state, self.speed, self.state_left, self.target = "lying", 0.0, 600, None
                     continue
                 self.state, self.speed, self.state_left = "walking", 0.75 * self.pace, 600
@@ -298,6 +296,7 @@ class Cow:
                 self.state, self.speed = "walking", 0.7 * self.pace
                 goal = math.atan2(self.y - hy, self.x - hx)
             elif not self.inside():  # outside her area (fence, or the perimeter moved): head back in
+                self._mode = "heading back in"
                 goal = math.atan2(hy - self.y, hx - self.x)
                 self.speed = max(self.speed, 0.4 * self.pace)
             elif self.target:
@@ -322,6 +321,29 @@ class Cow:
             self.y += math.sin(self.heading) * self.speed * h
         # ponytail: crude linear drain (~3 mV/day, a collar lasting months); replace with a measured discharge curve
         self.batt_mv = max(3300.0, self.batt_mv - (t - ts) / 86400 * 3)
+
+    def intent(self):
+        """What she is up to, in words: a debug label on the dashboard map (sim cows only)."""
+        if self.collar_off:
+            return "collar fell off"
+        if self.cast:
+            return "cast, can't get up"
+        if self.escaped:
+            return "escaping the farm"
+        state = {"lying": "resting", "ruminating": "ruminating", "grazing": "grazing",
+                             "walking": "wandering"}[self.state]
+        if self.calving_at is not None:
+            return "off alone to calve" if self.iso_spot else "restless, about to calve"
+        if self.iso_spot:
+            return "going off alone"
+        if self.restless_now():
+            return "in heat, roaming"
+        mode = getattr(self, "_mode", None)
+        if mode:
+            return mode
+        if self.state == "walking" and self.target:
+            state = "walking to a favourite spot"
+        return f"sick, {state}" if self.sick else f"lame, {state}" if self.lame else state
 
     def sleep_spot(self, t):
         """(x, y, radius) of the nearest sleeping point if it's sleep time and she goes there tonight, else None."""
@@ -449,7 +471,7 @@ class Herd:
         self.lock = threading.Lock()
         self.last_ts = {}
         self.next_sync = 0.0
-        self.live, self.next_live = None, 0.0
+        self.live, self.next_live, self.next_intents = None, 0.0, 0.0
         self.sync_features()
         self.known = known_cows(args.server)  # continue where each cow was, no teleport on restart
         self.add(args.cows)
@@ -478,9 +500,9 @@ class Herd:
                 x, y = self.to_xy(*f["coords"][0])
                 pr = {"radius_m": 40, "from": "21:00", "to": "06:00", **(f.get("props") or {})}
                 sleep.append((x, y, pr["radius_m"], str(pr["from"]), str(pr["to"])))
-            elif f["kind"] in ("house", "tower") and f["geom"] == "point":
+            elif f["kind"] == "house" and f["geom"] == "point":
                 x, y = self.to_xy(*f["coords"][0])
-                radios.append((f["kind"], x, y, (f.get("props") or {}).get("range_m", 150)))
+                radios.append((f["kind"], x, y, (f.get("props") or {}).get("range_m", LORA_RANGE_M)))
         self.farm["house"] = next((r[1:] for r in radios if r[0] == "house"), None)
         self.farm["sleep"] = sleep
         self.farm["radios"] = linked_radios(radios)
@@ -505,7 +527,7 @@ class Herd:
         return min(sorted(count), key=lambda z: count[z])
 
     def in_wifi(self, c):
-        """--wifi: a collar can upload near the house or near a signal tower that relays to it."""
+        """--lora (alias --wifi): a collar can only upload within the house gateway's range."""
         return not self.a.wifi or any(math.hypot(c.x - x, c.y - y) <= r for x, y, r in self.farm.get("radios", []))
 
     def add(self, n):
@@ -571,8 +593,16 @@ class Herd:
                 continue
             c.pending.append(c.reading(now))
             del c.pending[:-500]  # bounded buffer, oldest lost first
-            if live or self.in_wifi(c):  # live always sends; --wifi: only upload near the house router, like the real PoC collar
+            if live or self.in_wifi(c):  # live always sends; --lora: only upload within the gateway's range
                 flush(self.a.server, c)
+        if now >= self.next_intents:  # debug labels on the dashboard map (sim cows only)
+            self.next_intents = now + 2
+            with self.lock:
+                intents = {c.id: ("collar offline" if c.offline else c.intent()) for c in self.cows.values()}
+            try:
+                put_json(self.a.server, "/api/sim", {"intents": intents})
+            except (urllib.error.URLError, OSError, ValueError):
+                pass  # server down or restarting: try again in 2 s
 
 
 HELP = """commands (ID = SIM-0003 or just 3, 'all' works too):
@@ -700,8 +730,8 @@ def main():
     ap.add_argument("--spots", type=int, default=3, help="herd favourite spots per zone (shade, water...)")
     ap.add_argument("--alt-noise", type=float, default=0.25,
                     help="GNSS vertical noise per unit hdop, metres (real cheap modules: ~1.5-3)")
-    ap.add_argument("--wifi", action="store_true",
-                    help="collars only upload within the house's Wi-Fi range (buffer otherwise)")
+    ap.add_argument("--lora", "--wifi", dest="wifi", action="store_true",
+                    help="collars only upload within the house LoRa gateway's range_m (buffer otherwise)")
     ap.add_argument("--seed", type=int, default=None, help="fix the random seed for repeatable herds")
     a = ap.parse_args()
 

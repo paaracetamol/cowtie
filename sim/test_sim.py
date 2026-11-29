@@ -48,10 +48,16 @@ def mean_alt(state):
     return sum(alts) / len(alts)
 lying, up = mean_alt("lying"), mean_alt("grazing")
 assert 0.5 < up - lying < 1.1, (up, lying)
-# signal towers relay to the house, also chained; an isolated tower does nothing
+# LoRa: only the house gateway counts (old relay towers are ignored)
 from sim import linked_radios  # noqa: E402
-r = linked_radios([("house", 0, 0, 500), ("tower", 450, 0, 300), ("tower", 800, 0, 400), ("tower", 5000, 0, 400)])
-assert [x[0] for x in r] == [0, 450, 800], r
+assert linked_radios([("house", 0, 0, 5000), ("tower", 450, 0, 300)]) == [(0, 0, 5000)]
+# debug intent label: a word for whatever she's doing
+for st in ("lying", "grazing", "walking", "ruminating"):
+    cow.state = st
+    assert isinstance(cow.intent(), str) and cow.intent()
+cow.cast = True
+assert cow.intent() == "cast, can't get up"
+cow.cast = False
 # a simulated day turns into ONE continuous path: every itinerary piece starts where the previous ended
 from server import timeline  # noqa: E402
 for seed in range(5):

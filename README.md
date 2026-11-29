@@ -21,13 +21,13 @@ The collar payload format is in `server/PAYLOAD.md`. Run the tests with `python3
   To reset them to the file, delete `server/cowtie.db`.
 - Feature kinds: `perimeter` (polygon, where the cows should be; `margin_m` = GNSS error band, default 15 m.
   A cow beyond the margin of every perimeter is flagged **outside**. The simulator spreads cows over all perimeters and
-  follows your edits within about 30 s), `river` (line, `width_m` = bank band), `house` (point, `range_m` = Wi-Fi range of the router).
-  `tower` (point, `range_m`; future idea): a signal relay. It is linked if it is within range of the house or of another linked tower.
-  The **Signal** toggle (off by default) shows coverage rings and links.
+  follows your edits within about 30 s), `river` (line, `width_m` = bank band), `house` (point, `range_m` = range of the LoRa gateway, default 5 km).
+  The **Coverage** toggle (off by default) shows its ring. The **Labels** toggle shows a side label on cows with an alert
+  and, for simulated cows, what the sim says each is doing.
 - `sleep` (point; `radius_m`, `from`, `to`, default 40 m and 21:00–06:00): where the cows sleep. During sleep time, a cow that isn't
   within the radius of a sleeping point is flagged **out at night**. The simulator walks cows there at night, but about 8% of
   nights a cow stays out (`STAY_OUT_CHANCE` in sim/sim.py).
-- A cow is **missing** when her last position is outside every linked signal area, or her collar has been silent for more than
+- A cow is **missing** when her last position is outside the house gateway's range, or her collar has been silent for more than
   3× its usual interval. Her last position stays on the map in red with a MISSING label.
   Kinds and props are free text; click a shape in edit mode to change them.
   `python3 server/server.py --reset-features` reloads them from farm.json.
@@ -41,7 +41,7 @@ The server marks a bout as **cow down** when the collar stays still and its alti
 Short bouts lean towards eating/ruminating and long bouts towards rest (`REST_MIDPOINT_MIN` in `server/server.py`).
 `python3 sim/eval_down.py` scores the detector against the simulator's ground truth. It is about 94% precise with
 optimistic altitude noise, but only about 60% with the 1–2 m noise typical of real modules. Use an accelerometer for real lying detection.
-Simulator options for this: `--alt-noise 1.5` (realistic altitude noise) and `--wifi` (collars only upload within the house's range).
+Simulator options for this: `--alt-noise 1.5` (realistic altitude noise) and `--lora` (collars only upload within the house gateway's range).
 
 ## Health tracking (per cow)
 Every cow gets a daily health profile, and her last 24 h is compared with her own usual days (median of up to 3 weeks):

@@ -101,9 +101,6 @@ tr.watch td { color: var(--watch); }
 .c-cross { stroke: var(--muted); stroke-dasharray: 2 2; pointer-events: none; }
 .c-tip { position: absolute; top: 4px; background: var(--surface); border: 1px solid var(--text); padding: 4px 6px;
   font-size: var(--fs-xs); pointer-events: none; white-space: nowrap; line-height: 1.4; }
-.spark { width: 60px; height: 16px; vertical-align: middle; }
-.spark polyline { fill: none; stroke: var(--ok); stroke-width: 1.3; }
-.spark circle { fill: var(--brand); }
 .legend { font-size: var(--fs-xs); color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 6px 0; }
 
 /* map overlays: toolbar, clock, health card all share the card look */
@@ -215,20 +212,62 @@ body.detail-open .leaflet-right { right: 360px; }
 #daily-bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 950; background: var(--surface); border-top: 1px solid var(--line); padding: 4px 12px 2px; }
 body.detail-open #daily-bar { right: 360px; }
 #daily-bar h3 { margin: 0 0 4px; font-size: 13px; }
-#daily-bar .scroll { overflow: auto; max-height: 92px; }
+#daily-bar .scroll { overflow: auto; max-height: 112px; }
 #daily { width: 100%; white-space: nowrap; }
 #daily th, #daily td { padding: 1px 8px; font-size: var(--fs-s); line-height: 1.5; text-align: right; border-bottom: 1px solid var(--line); }
 #daily th + th, #daily td + td { border-left: 1px solid var(--line); }
-#daily thead th { position: sticky; top: 0; background: var(--surface); color: var(--muted); font-weight: 600; }
+#daily thead { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+#daily thead tr:first-child th { color: var(--muted); font-weight: 600; }
 #daily tbody th { text-align: left; font-weight: 600; color: var(--text); font-size: var(--fs-s); }
 #daily tr.today td, #daily tr.today th { font-weight: 600; }
 #daily th:first-child { text-align: left; padding-left: 0; }
 body.detail-open .leaflet-bottom { bottom: var(--daily-h, 0); }
 
-#daily tr.today th, #daily tr.today td { font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.8; }
+#daily tr.today th, #daily tr.today td { font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.5; }
 /* toolbar folds into one button */
 #tb-toggle { border: 0; background: none; font-weight: 600; padding: 2px 4px; }
 #tb-toggle .arr { display: inline-block; transition: transform .15s; }
 #toolbar:not(.collapsed) #tb-toggle .arr { transform: rotate(90deg); }
 #toolbar.collapsed > :not(#tb-toggle) { display: none !important; }
 #toolbar.collapsed { padding: 4px 6px; }
+
+/* markers glide between fixes (not while the zoom changes their pixel positions) */
+.cow { transition: transform 1s linear; }
+.leaflet-zoom-anim .cow, .no-glide .cow { transition: none; }
+/* side label beside a cow: name, her alert, and (simulated cows) what she's doing */
+.side-label { position: absolute; left: 18px; top: 50%; transform: translateY(-50%); display: grid; white-space: nowrap; pointer-events: none;
+  background: #000b; color: #fff; padding: 0 3px; font: 700 8px/1.1 system-ui, sans-serif; }
+.side-label b, .side-label i, .side-label small { font: inherit; }
+.side-label small { color: #bbb; }
+.side-label.watch i { color: #ffb84d; } .side-label.act i { color: #ff7b73; }
+
+/* pixel-art cows (toolbar "Icons"): no dot; status shows as a coloured glow */
+.cow.sprite { background: none; border: 0; border-radius: 0; box-shadow: none; animation: none; }
+.cow-px { width: 30px; height: 30px; display: block; overflow: visible; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 1px 1px #0008); }
+.cow.west .cow-px { transform: scaleX(-1); }
+.cow.s-watch .cow-px { filter: drop-shadow(0 0 1.5px var(--watch)) drop-shadow(0 0 1.5px var(--watch)); }
+.cow.s-act .cow-px { filter: drop-shadow(0 0 2px var(--act)) drop-shadow(0 0 2px var(--act)); }
+.cow.sel .cow-px { filter: drop-shadow(0 0 1.5px #000) drop-shadow(0 0 2px #fff); }
+/* walking: the whole picture rocks side to side with a little hop (rotate/translate compose with the west flip) */
+.cow.walk .cow-px { animation: wobble .6s ease-in-out infinite; transform-origin: 50% 90%; }
+@keyframes wobble { 0%, 100% { rotate: -7deg; translate: 0 0; } 25% { translate: 0 -1.5px; }
+  50% { rotate: 7deg; translate: 0 0; } 75% { translate: 0 -1.5px; } }
+.sprite .side-label { left: 30px; }
+.sprite .miss-label { bottom: 30px; }
+
+/* bottom bar: today's numbers (red/amber vs her usual), then a 14-day trend per column */
+#daily tr.today td.bad { color: var(--act); } #daily tr.today td.watch { color: var(--watch); }
+#daily tr.trends th, #daily tr.trends td { padding-top: 1px; padding-bottom: 1px; vertical-align: middle; }
+#daily tr.trends th { font-weight: 600; color: var(--muted); font-size: var(--fs-xs); line-height: 1.2; }
+#daily tr.trends small { font-weight: 400; }
+.trend { display: block; width: 100%; height: 20px; overflow: visible; cursor: crosshair; }
+.trend * { vector-effect: non-scaling-stroke; }
+.trend polyline { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linejoin: round; }
+.trend .t-usual { stroke: var(--muted); stroke-dasharray: 3 3; stroke-width: 1; }
+.trend .t-now { stroke: var(--text); stroke-width: 5; stroke-linecap: round; }
+.trend.bad .t-now { stroke: var(--act); } .trend.watch .t-now { stroke: var(--watch); }
+.trend .t-cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; }
+.trend .t-cross[hidden] { display: none; }
+.t-tip { position: fixed; z-index: 2000; }
+.t-tip[hidden] { display: none; }
+#daily tr.trends td { padding: 1px 6px; }
