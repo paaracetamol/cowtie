@@ -3,13 +3,12 @@ const KIND_STYLE = { // unknown kinds fall back to "default"; add more here free
   perimeter: { color: "#ffd400", weight: 2.5, fillOpacity: 0.06 },
   river: { color: "#3fa7ff", weight: 5, opacity: 0.9 },
   house: { color: "#ffffff", weight: 1, dashArray: "4 4", fillOpacity: 0.06 },
-  tower: { color: "#c9a4ff", weight: 2, dashArray: "6 5", fillOpacity: 0.07 },
-  sleep: { color: "#7fd3ff", weight: 2, fillOpacity: 0.15 }, // where the cows should spend the night // future idea: relays collars -> house
+  sleep: { color: "#7fd3ff", weight: 2, fillOpacity: 0.15 }, // where the cows should spend the night
   default: { color: "#ffffff", weight: 2, fillOpacity: 0.1 },
 };
 // props offered in the editor, by kind (then by geometry); any other prop already on a feature is shown too
 const DEFAULT_PROPS = {
-  perimeter: { margin_m: 15 }, river: { width_m: 35 }, house: { range_m: 150 }, tower: { range_m: 400 },
+  perimeter: { margin_m: 15 }, river: { width_m: 35 }, house: { range_m: 5000 }, // house = LoRa gateway, reaches km
   sleep: { radius_m: 40, from: "21:00", to: "06:00" },
   polygon: {}, line: { width_m: 30 }, point: { range_m: 150 },
 };
@@ -19,31 +18,57 @@ const HOUSE_SVG = `<svg viewBox="0 0 24 24" width="26" height="26"><path d="M3 1
   fill="#fff" stroke="#1f3a2b" stroke-width="1.6" stroke-linejoin="round"/><path d="M10.5 9.5a2.5 2.5 0 0 1 3 0M9 8a4.6 4.6 0 0 1 6 0"
   fill="none" stroke="#2f6bff" stroke-width="1.4" stroke-linecap="round"/></svg>`;
 
-const TOWER_SVG = `<svg viewBox="0 0 24 24" width="26" height="26"><path d="M12 7 7 22M12 7l5 15M8.6 17h6.8M10 12.5h4"
-  fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><path d="M12 7 7 22M12 7l5 15M8.6 17h6.8M10 12.5h4"
-  fill="none" stroke="#5b2fb0" stroke-width="1.4" stroke-linecap="round"/><circle cx="12" cy="6" r="2" fill="#b98cff" stroke="#fff"/>
-  <path d="M7.5 3.5a6 6 0 0 0 0 5M16.5 3.5a6 6 0 0 1 0 5" fill="none" stroke="#b98cff" stroke-width="1.4" stroke-linecap="round"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="26" height="26"><circle cx="12" cy="12" r="11" fill="#12324a" stroke="#7fd3ff" stroke-width="1.5"/>
   <path d="M15.5 6.5a6.5 6.5 0 1 0 2 9.5 5.2 5.2 0 0 1-2-9.5z" fill="#ffe9a8"/></svg>`;
 const SUN_SVG = `<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="4.5" fill="#ffc83d"/><g stroke="#ffc83d" stroke-width="2" stroke-linecap="round">
   <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g></svg>`;
-const POINT_ICON = { house: HOUSE_SVG, tower: TOWER_SVG, sleep: MOON_SVG };
+const POINT_ICON = { house: HOUSE_SVG, sleep: MOON_SVG };
 
-// relay network: a tower is "linked" if it is within range of the house or of another linked tower (either side's range)
-function linkedTowers() {
-  const pts = features.filter((f) => f.geom === "point" && (f.kind === "house" || f.kind === "tower"));
-  const range = (f) => f.props.range_m || 0;
-  const linked = new Set(pts.filter((f) => f.kind === "house").map((f) => f.id)), links = [];
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const t of pts) {
-      if (linked.has(t.id)) continue;
-      const via = pts.find((o) => linked.has(o.id) && map.distance(o.coords[0], t.coords[0]) <= Math.max(range(o), range(t)));
-      if (via) { linked.add(t.id); links.push([via, t]); grew = true; }
+
+// ---------------- pixel-art cow (toolbar "Icons"): parsed from a hand-drawn grid-paper drawing ----------------
+// K = ink, P = pink (ears, nose), W = white body, . = transparent. 22 x 21 cells, facing right.
+const COW_PIXELS = [
+  ".................K....",
+  "...........K......K...",
+  "............K.KKKKKKKK",
+  "........KKK.KKKKKWKKPK",
+  "........KPKKKKWWWWKKKK",
+  "........KKKKKKWWWWWWK.",
+  "..........KKKKWWWWWWK.",
+  "KK....KKKKKWWWWWWWKWWK",
+  "KK..KKKKKKKWWKWWWWWWWK",
+  ".KKKKKKKKWKWWWWKKKKKKK",
+  "..KKKKKKWWKWWWKPPPPPKK",
+  "..KKKKKWWWWKWWKPKPKPK.",
+  "..KWWWWWWWWWKKKPPPPK..",
+  "..KWWWWKKKWWWWKKKKKK..",
+  "..KKWWWKKKWWWWWWWK....",
+  "..KKWWWWWKWWWKKWWK....",
+  "..KWWWWWWWWWKKWWWK....",
+  "..KWWWWWWWWWWWWWK.....",
+  "..KWWKWWKKKWWKWWK.....",
+  "...KKKKKKK.KKKKKK.....",
+  "...KKKKKKK.KKKKKK.....",
+];
+const COW_FILL = { K: "#1b1b24", P: "#f2a7b8", W: "#ffffff" };
+// one <rect> per horizontal run of a colour
+const COW_SVG = (() => {
+  const runs = { body: "", back: "", front: "" };
+  COW_PIXELS.forEach((row, y) => {
+    for (let x = 0; x < row.length;) {
+      const ch = row[x];
+      let n = 1;
+      while (row[x + n] === ch) n++;
+      if (ch !== ".") {
+        const part = y < 19 ? "body" : x < 10 ? "back" : "front";
+        runs[part] += `<rect x="${x}" y="${y}" width="${n}" height="1" fill="${COW_FILL[ch]}"/>`;
+      }
+      x += n;
     }
-  }
-  return { linked, links, towers: pts.filter((f) => f.kind === "tower") };
-}
+  });
+  return `<svg class="cow-px" viewBox="0 -1 22 22" shape-rendering="crispEdges"><g class="px-body">${runs.body}</g>`
+    + `<g class="px-back">${runs.back}</g><g class="px-front">${runs.front}</g></svg>`;
+})();
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -60,7 +85,8 @@ const pct = (p) => `${Math.round(p * 100)}%`;
 const label = (c) => c.name || c.collar_id;
 const get = (u) => fetch(u).then((r) => r.json());
 // tell the sim which cow is open: she reports every second while it is (expires 30 s after the last call)
-const setLive = (id) => fetch("api/sim", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ live: id }) }).catch(() => {});
+// close: the cow this dashboard just stopped showing, so her collar drops to its slow rate at once
+const setLive = (id, close) => fetch("api/sim", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ live: id, close }) }).catch(() => {});
 let simClock = null, lastPath = 0;
 const send = (method, u, body) => fetch(u, {
   method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body),
@@ -92,6 +118,11 @@ let cows = [], selected = null, selectedTs = null;
   cowLayer = L.layerGroup().addTo(map);
   editLayer = L.layerGroup().addTo(map);
   // bands are in metres: after a zoom only their stroke width changes (no rebuild, so nothing blinks or jumps)
+  // markers glide between fixes (CSS), but must jump when the zoom changes their pixel positions
+  map.on("zoomstart", () => map.getContainer().classList.add("no-glide"));
+  map.on("zoomend", () => setTimeout(() => map.getContainer().classList.remove("no-glide"), 60));
+  map.on("zoomend", () => { heatLayer.setOptions(heatScaled()); declutterLabels(); });
+  map.on("moveend", declutterLabels);
   map.on("zoomend", () => featLayer.eachLayer((g) => g.eachLayer && g.eachLayer((l) => l._m && l.setStyle({ weight: metresToPx(l._m) }))));
 
   const clock = L.control({ position: "topright" });
@@ -153,11 +184,33 @@ const age = (born) => { // "4 y 3 m" from YYYY-MM-DD
   return m < 0 || isNaN(m) ? null : m < 24 ? `${m} months` : `${Math.floor(m / 12)} y ${m % 12} m`;
 };
 // a missing cow keeps her last position on the map, red, with a permanent MISSING label
-const cowIcon = (c) => L.divIcon({ className: cowClass(c), iconSize: [20, 20],
-  html: c.missing ? '<span class="miss-label">MISSING</span>' : "" });
+// side label: why she needs looking at (any alert) and, for simulated cows, what the sim says she's doing (debug)
+const cowLabel = (c) => {
+  const top = (c.alerts || []).find((a) => a.verdict !== "false" && a.verdict !== "known"), intent = intents[c.collar_id];
+  if (!top && !intent) return "";
+  return `<span class="side-label ${top ? top.severity : ""}"><b>${esc(label(c))}</b>${top ? `<i>${esc(top.title)}</i>` : ""}`
+    + `${intent ? `<small>${esc(intent)}</small>` : ""}</span>`;
+};
+const cowHtml = (c) => (c.missing ? '<span class="miss-label">MISSING</span>' : "") + ($("#t-labels").checked ? cowLabel(c) : "");
+const useSprites = () => $("#t-icons").checked;
+// sprite mode: the pixel cow instead of the dot; it walks while she moves and faces the way she's going
+const spriteClass = (c) => {
+  const m = markers[c.collar_id] || {};
+  return useSprites() ? ` sprite${Date.now() - (m._movedAt || 0) < 12000 ? " walk" : ""}${m._west ? " west" : ""}` : "";
+};
+const cowIcon = (c) => useSprites()
+  ? L.divIcon({ className: cowClass(c) + spriteClass(c), iconSize: [30, 30], html: COW_SVG + cowHtml(c) })
+  : L.divIcon({ className: cowClass(c), iconSize: [20, 20], html: cowHtml(c) });
+let intents = {}; // {collar_id: "going to sleep area"}: only the simulator sends these
 
-async function refresh() {
-  cows = await get("api/cows");
+let lastAlerts = 0, refreshing = false;
+async function refresh() { // one at a time: on a slow server the 1 s ticks must not pile up
+  if (refreshing) return;
+  refreshing = true;
+  try { await refreshNow(); } finally { refreshing = false; }
+}
+async function refreshNow() {
+  [cows, intents] = await Promise.all([get("api/cows"), get("api/sim").then((s) => s.intents || {}).catch(() => ({}))]);
   const out = cows.filter((c) => c.outside).length;
   const miss = cows.filter((c) => c.missing).length, night = cows.filter((c) => c.out_at_night).length;
   const odd = cows.filter((c) => c.unusual).length;
@@ -166,7 +219,7 @@ async function refresh() {
     ? [nAct && `${nAct} need action`, nWatch && `${nWatch} to watch`, cows.length - nAct - nWatch && `${cows.length - nAct - nWatch} OK`].filter(Boolean).join(" · ")
     : `All ${cows.length} cows OK`;
   renderList();
-  loadAlerts();
+  if (Date.now() - lastAlerts > 9000) { lastAlerts = Date.now(); loadAlerts(); } // not every second while a cow is open
   if (selected) renderStatus();
   for (const c of cows) {
     if (c.last_lat == null) continue;
@@ -175,9 +228,13 @@ async function refresh() {
       m = markers[c.collar_id] = L.marker([c.last_lat, c.last_lon], { pane: "cows", riseOnHover: true,
         icon: cowIcon(c) })
         .on("click", () => select(c.collar_id)).addTo(cowLayer);
-      m._cls = cowClass(c);
+      m._cls = cowClass(c) + spriteClass(c) + cowHtml(c);
     }
-    m.setLatLng([c.last_lat, c.last_lon]);
+    const was = m.getLatLng();
+    if (was.lat !== c.last_lat || was.lng !== c.last_lon) { // moving: walk, facing her direction
+      if (map.distance(was, [c.last_lat, c.last_lon]) > 1.5) { m._movedAt = Date.now(); m._west = c.last_lon < was.lng; }
+      m.setLatLng([c.last_lat, c.last_lon]);
+    }
     const tip = `<b>${esc(label(c))}</b> · ${(c.alerts || []).map((a) => esc(a.title)).join(", ") || "OK"}<br>`
       + `${c.missing ? "last seen here " : ""}${ago(c.ts)}`;
     if (m.getTooltip()) m.setTooltipContent(tip); else m.bindTooltip(tip, { direction: "top", offset: [0, -10] });
@@ -186,13 +243,36 @@ async function refresh() {
   const cur = cows.find((c) => c.collar_id === selected);
   // only redraw her path on a new reading
   renderHealth();
-  if (cur && cur.ts !== selectedTs && Date.now() - lastPath > 5000) { selectedTs = cur.ts; lastPath = Date.now(); loadPath(true); }
+  if (cur && cur.ts !== selectedTs && Date.now() - lastPath > 10000) { selectedTs = cur.ts; lastPath = Date.now(); loadPath(true); }
 }
 
 function refreshMarkerClasses() { // only touch the DOM when a marker's look actually changes
   for (const c of cows) {
-    const m = markers[c.collar_id], cls = cowClass(c);
+    const m = markers[c.collar_id], cls = cowClass(c) + spriteClass(c) + cowHtml(c);
     if (m && m._cls !== cls) { m.setIcon(cowIcon(c)); m._cls = cls; }
+  }
+  declutterLabels();
+}
+
+// side labels never overlap: place them greedily (the selected cow, then act, watch, the rest) and hide any label
+// that would land on one already placed or on another cow's marker
+function declutterLabels() {
+  const order = cows.slice().sort((a, b) => (b.collar_id === selected) - (a.collar_id === selected)
+    || RANK[a.status || "ok"] - RANK[b.status || "ok"]);
+  const placed = [], dots = [];
+  for (const c of cows) {
+    const el = markers[c.collar_id] && markers[c.collar_id].getElement();
+    if (el) { const r = el.getBoundingClientRect(); if (r.width) dots.push([c.collar_id, r]); }
+  }
+  const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  for (const c of order) {
+    const el = markers[c.collar_id] && markers[c.collar_id].getElement(), lab = el && el.querySelector(".side-label");
+    if (!lab) continue;
+    lab.style.visibility = "";
+    const r = lab.getBoundingClientRect();
+    const important = c.collar_id === selected || (c.status && c.status !== "ok"); // may cover a dot, never a label
+    const clash = placed.some((p) => hit(p, r)) || (!important && dots.some(([id, d]) => id !== c.collar_id && hit(d, r)));
+    if (clash) lab.style.visibility = "hidden"; else placed.push(r);
   }
 }
 
@@ -316,30 +396,18 @@ function renderTimeline() { // her last 30 days: one row per measure, alerts and
 
 async function renderTemp() { // collar temperature, last 24 h
   const id = selected, now = Date.now() / 1000;
-  const pts = (await get(`api/cows/${encodeURIComponent(id)}/track?hours=24`)).filter((r) => r.temp_c != null);
+  // the server averages into 10-min buckets (1 s live readings would be noise, and a lot of bytes)
+  const pts = (await get(`api/cows/${encodeURIComponent(id)}/track?hours=24&bucket=600`)).filter((r) => r.temp_c != null);
   if (id !== selected) return;
-  // average into 10-min buckets so 1 s live readings don't turn into noise
-  const b = {};
-  for (const r of pts) (b[Math.floor(r.ts / 600)] = b[Math.floor(r.ts / 600)] || []).push(r.temp_c);
-  const series = Object.entries(b).map(([k, v]) => [k * 600 + 300, v.reduce((a, c) => a + c, 0) / v.length]);
+  const series = pts.map((r) => [r.ts, r.temp_c]);
   const tick = [];
   for (let h = 24; h >= 0; h -= 6) tick.push([now - h * 3600, h ? new Date((now - h * 3600) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "now"]);
   chart($("#temp-chart"), { t0: now - 86400, t1: now, tick, rows: [{ label: "Collar temperature", unit: "°C", dp: 1, pts: series }] });
 }
 
-// ---------------- health card (bottom-right of the map): herd overview, or the selected cow vs her usual ----------------
-const DAILY_OF = { rest: (d) => d.rest_h, graze: (d) => d.graze_h, walk: (d) => d.walk_h, sleep_area: (d) => d.sleep_h,
-  dist_km: (d) => d.dist_m / 1000, temp: (d) => d.temp_avg, milk: (d) => d.milk_kg };
-let daily = []; // selected cow's last 14 days, oldest first (sparklines + table)
+// ---------------- health card (bottom-right of the map): the herd overview (a selected cow's numbers are in the bottom bar) ----------------
+let daily = []; // selected cow's last 14 days, oldest first (bottom bar)
 const fmtM = (v, unit) => v == null ? "–" : `${unit === "°C" && v > 0 ? "+" : ""}${v.toFixed(1)} ${unit}`;
-function spark(vals) { // tiny trend of the last 14 days; null = no data that day
-  const pts = vals.map((v, i) => [i, v]).filter((p) => p[1] != null);
-  if (pts.length < 2) return "";
-  const lo = Math.min(...pts.map((p) => p[1])), hi = Math.max(...pts.map((p) => p[1])), n = Math.max(vals.length - 1, 1);
-  const xy = pts.map(([i, v]) => [(i / n * 60).toFixed(1), (14 - (hi > lo ? (v - lo) / (hi - lo) : 0.5) * 12).toFixed(1)]);
-  return `<svg class="spark" viewBox="0 0 60 16"><polyline points="${xy.map((p) => p.join(",")).join(" ")}"/>
-    <circle cx="${xy.at(-1)[0]}" cy="${xy.at(-1)[1]}" r="1.8"/></svg>`;
-}
 const rowClass = (m) => m.flag ? "bad" : m.z != null && Math.abs(m.z) > 2 ? "watch" : "";
 const status = (c) => c.unusual ? ["bad", "Unusual"] : c.health && c.health.reasons ? ["ok", "Normal"] : ["learn", "Learning"];
 
@@ -348,20 +416,10 @@ function renderHealth() {
   if (!el) return;
   const c = selected && cows.find((x) => x.collar_id === selected);
   const min = '<button class="h-min" title="Collapse / expand">–</button>';
-  el.hidden = !!c; // her numbers live in her panel
+  el.hidden = !!c;
+  if (c) return renderDaily(); // her numbers vs her usual live in the bottom bar
   let html;
-  if (c) {
-    const [cls, txt] = status(c);
-    html = `<p class="muted">Health check: <b>${txt}</b></p>
-      <table><tr><th></th><th>Last 24 h</th><th>Usual</th><th>14 days</th></tr>
-      ${Object.entries(c.health.metrics).map(([k, m]) => `<tr class="${rowClass(m)}"
-        title="${m.z == null ? "not enough data yet" : `${m.z > 0 ? "+" : ""}${m.z} spreads from her usual`}">
-        <td>${esc(m.label)}</td><td>${fmtM(m.today, m.unit)}</td>
-        <td>${fmtM(m.usual, m.unit)}${m.base === "herd" ? "*" : ""}</td><td>${DAILY_OF[k] ? spark(daily.map(DAILY_OF[k])) : ""}</td></tr>`).join("")}
-      </table>
-      ${c.unusual ? `<p class="h-why">${esc(c.unusual_reason)}</p>` : ""}
-      <p class="muted">Usual = her last 3 weeks (* = herd's, until she has 7 days). Red = unusual, amber = drifting.</p>`;
-  } else {
+  {
     const odd = cows.filter((x) => x.status && x.status !== "ok"), learning = cows.filter((x) => status(x)[0] === "learn").length;
     const meta = (cows.find((x) => x.health) || { health: { metrics: {} } }).health.metrics;
     const med = (k) => {
@@ -378,8 +436,7 @@ function renderHealth() {
         `<tr><td>${esc(meta[k].label)}</td><td>${fmtM(med(k), meta[k].unit)}</td></tr>`).join("")}</table>
       <p class="h-note">Each cow is compared with her own usual days. Click one for details.</p>`;
   }
-  const target = c ? $("#d-metrics") : el;
-  if (target._html !== html) { target.innerHTML = html; target._html = html; }
+  if (el._html !== html) { el.innerHTML = html; el._html = html; }
 }
 
 // ---------------- health log (manual: milk, vet visits, treatments, heat...) ----------------
@@ -404,24 +461,72 @@ async function loadDaily() {
   daily = rows;
   renderTimeline();
   renderHealth();
-  const h = (v) => v == null ? "–" : `${v} h`;
-  // days across (oldest left, today right), one measure per row: a flat strip under the map
-  const R = [["Distance", (d) => km(d.dist_m)], ["Down", (d) => dur(d.down_min * 60)], ["Bouts", (d) => d.down_bouts],
-    ["Resting", (d) => h(d.rest_h)], ["Grazing", (d) => h(d.graze_h)], ["Walking", (d) => h(d.walk_h)],
-    ["Sleep area", (d) => h(d.sleep_h)], ["Temp °C", (d) => d.temp_avg ?? "–"],
-    ["Milk", (d) => d.milk_kg == null ? "–" : `${d.milk_kg} kg`]];
-  const today = new Date().toISOString().slice(0, 10);
-  // measures across, one row per day (newest first): a wide, flat table
-  $("#daily").innerHTML = `<thead><tr><th>Day by day</th>${R.map(([l]) => `<th>${l}</th>`).join("")}</tr></thead>
-    <tbody>${rows.slice().reverse().map((d) => `<tr${d.day === today ? ' class="today"' : ""}><th>${d.day === today ? "Today" :
-      new Date(d.day + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" })}</th>${R.map(([, f]) => `<td>${f(d) ?? "–"}</td>`).join("")}</tr>`).join("")}</tbody>`;
+  renderDaily();
+}
+
+// bottom bar columns: label, cell text, number for the trend chart, health metric (usual + red/amber flag)
+const hrs = (v) => v == null ? "–" : `${v} h`;
+const DAY_COLS = [
+  ["Distance", (d) => km(d.dist_m), (d) => d.dist_m / 1000, "dist_km"],
+  ["Down", (d) => dur(d.down_min * 60), (d) => d.down_min],
+  ["Bouts", (d) => d.down_bouts, (d) => d.down_bouts],
+  ["Resting", (d) => hrs(d.rest_h), (d) => d.rest_h, "rest"],
+  ["Grazing", (d) => hrs(d.graze_h), (d) => d.graze_h, "graze"],
+  ["Walking", (d) => hrs(d.walk_h), (d) => d.walk_h, "walk"],
+  ["Sleep area", (d) => hrs(d.sleep_h), (d) => d.sleep_h, "sleep_area"],
+  ["Temp °C", (d) => d.temp_avg ?? "–", (d) => d.temp_avg, "temp"],
+  ["Milk", (d) => d.milk_kg == null ? "–" : `${d.milk_kg} kg`, (d) => d.milk_kg, "milk"],
+];
+const SAME_UNIT = new Set(["dist_km", "rest", "graze", "walk", "sleep_area", "milk"]); // temp "usual" is vs the herd: no line
+// the days before today as a line, her usual as a dashed line, the last 24 h as the end dot (red/amber if unusual).
+// Drawn in a 100-wide box stretched to the cell (preserveAspectRatio none); strokes don't scale, and the dots are
+// zero-length round-capped lines, so they stay round however the cell stretches.
+const TREND_H = 20;
+function trend(vals, usual, now, cls, col) {
+  const pts = vals.map((v, i) => [i, v]).filter((p) => p[1] != null);
+  const all = pts.map((p) => p[1]).concat(usual ?? [], now ?? []);
+  if (pts.length < 2 && now == null) return "";
+  let lo = Math.min(...all), hi = Math.max(...all);
+  if (hi - lo < 1e-6) { lo -= 1; hi += 1; }
+  const n = vals.length, x = (i) => 2 + i / n * 96, y = (v) => TREND_H - 3 - (v - lo) / (hi - lo) * (TREND_H - 6);
+  const dot = (i, v, c) => `<line class="${c}" x1="${x(i)}" x2="${x(i)}" y1="${y(v)}" y2="${y(v)}"/>`;
+  return `<svg class="trend ${cls}" data-col="${col}" viewBox="0 0 100 ${TREND_H}" preserveAspectRatio="none">`
+    + (usual != null ? `<line class="t-usual" x1="0" x2="100" y1="${y(usual)}" y2="${y(usual)}"/>` : "")
+    + (pts.length > 1 ? `<polyline points="${pts.map(([i, v]) => `${x(i)},${y(v)}`).join(" ")}"/>` : "")
+    + (now != null ? dot(n, now, "t-now") : "") + `<line class="t-cross" x1="0" x2="0" y1="0" y2="${TREND_H}" hidden/>`
+    + `</svg>`;
+}
+let trendTips = []; // per column: [{at: 0..1 position, day, text}] for the hover
+
+function renderDaily() {
+  const c = selected && cows.find((x) => x.collar_id === selected);
+  if (!c || !daily.length) return;
+  const ms = (c.health && c.health.metrics) || {}, today = new Date().toISOString().slice(0, 10);
+  const past = daily.filter((d) => d.day !== today), cur = daily.find((d) => d.day === today);
+  const day = (d) => new Date(d.day + "T12:00").toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  const tip = (m) => m ? ` title="last 24 h ${fmtM(m.today, m.unit)} · usual ${fmtM(m.usual, m.unit)}${m.base === "herd" ? " (herd)" : ""}"` : "";
+  const todayRow = cur ? `<tr class="today"><th>Today</th>${DAY_COLS.map(([, f, , k]) =>
+    `<td class="${k && ms[k] ? rowClass(ms[k]) : ""}"${tip(ms[k])}>${f(cur) ?? "–"}</td>`).join("")}</tr>` : "";
+  const n = past.length;
+  trendTips = DAY_COLS.map(([, f, , k]) => {
+    const m = k && ms[k], tips = past.map((d, i) => ({ at: (2 + i / n * 96) / 100, day: day(d), text: f(d) ?? "–" }));
+    if (m && SAME_UNIT.has(k) && m.today != null) tips.push({ at: 0.98, day: "Last 24 h", text: fmtM(m.today, m.unit), now: true });
+    return { tips, usual: m && m.usual != null ? fmtM(m.usual, m.unit) + (m.base === "herd" ? " (herd)" : "") : null };
+  });
+  const trendRow = `<tr class="trends"><th>14 days<br><small>- - usual</small></th>${DAY_COLS.map(([, , num, k], col) => {
+    const m = k && ms[k], comparable = m && SAME_UNIT.has(k);
+    return `<td>${trend(past.map(num), comparable ? m.usual : null, comparable ? m.today : null, m ? rowClass(m) : "", col)}</td>`;
+  }).join("")}</tr>`;
+  const html = `<thead><tr><th>Day by day</th>${DAY_COLS.map(([l]) => `<th>${l}</th>`).join("")}</tr>${todayRow}${trendRow}</thead>
+    <tbody>${past.slice().reverse().map((d) => `<tr><th>${day(d)}</th>${DAY_COLS.map(([, f]) => `<td>${f(d) ?? "–"}</td>`).join("")}</tr>`).join("")}</tbody>`;
+  const t = $("#daily");
+  if (t._html !== html) { t.innerHTML = html; t._html = html; }
   document.body.style.setProperty("--daily-h", $("#daily-bar").offsetHeight + "px"); // lift zoom/attribution above it
 }
 
 async function select(id) {
   if (selected === id) return;
-  selected = id;
-  setLive(id); refresh();
+  setLive(id, selected); selected = id; refresh();
   selectedTs = (cows.find((c) => c.collar_id === id) || {}).ts;
   const cow = cows.find((c) => c.collar_id === id) || { collar_id: id };
   $("#detail").hidden = false; $("#daily-bar").hidden = false;
@@ -435,9 +540,9 @@ async function select(id) {
   renderList();
   refreshMarkerClasses();
   renderHealth();
-  loadPath();
+  P = null;
+  loadPath().then(loadHeat); // her heatmap follows her path window
   renderTemp();
-  loadHeat();
   loadLog();
   loadDaily();
 }
@@ -486,16 +591,19 @@ async function loadPath(keepScrub = false) {
   const prev = keepScrub && P ? Number($("#scrub").value) : null;
   const wasAtEnd = !P || prev >= P.t1 - 30;
   if (!id) return;
-  const hours = Number($("#path-hours").value);
-  const tl = await get(`api/cows/${encodeURIComponent(id)}/timeline?hours=${hours}`);
+  // "since bed": from her latest arrival at a sleeping point (max 36 h), so the path starts fresh every night
+  const v = $("#path-hours").value, bed = v === "bed", hours = bed ? 36 : Number(v);
+  const tl = await get(`api/cows/${encodeURIComponent(id)}/timeline?hours=${hours}${bed ? "&since=sleep" : ""}`);
   if (id !== selected) return;
   pathLayer.clearLayers();
   pathRenderer = pathRenderer || L.canvas({ pane: "path", tolerance: 8, padding: 1 });
   const now = Date.now() / 1000;
-  P = { path: tl.path, segs: tl.segments, t0: now - hours * 3600, t1: now, stopNo: new Map() };
+  const oldT0 = P && P.t0;
+  P = { path: tl.path, segs: tl.segments, t0: Math.min(tl.t0 ?? now - hours * 3600, now - 600), t1: now, stopNo: new Map(), since: tl.t0 ?? now - hours * 3600 };
+  if (oldT0 && Math.abs(oldT0 - P.t0) > 60) loadHeat(); // path was wiped (she settled for the night): heatmap too
   $("#scrub").min = P.t0; $("#scrub").max = P.t1; $("#scrub").value = P.t1;
   if (P.path.length) drawPath();
-  renderItinerary(hours);
+  renderItinerary(bed ? "since she arrived at the sleeping area" : `in the last ${hours} h`);
   if (prev !== null && !wasAtEnd) scrubTo(prev); else scrubTo(P.t1, false);
 }
 
@@ -580,7 +688,7 @@ function drawPath() {
     .addTo(pathLayer);
 }
 
-function renderItinerary(hours) {
+function renderItinerary(when) {
   const { segs } = P;
   const stays = segs.filter((s) => s.type === "stay"), moves = segs.filter((s) => s.type === "move");
   const down = stays.filter((s) => s.down), rest = down.filter((s) => s.down.p_rest >= 0.5);
@@ -588,7 +696,7 @@ function renderItinerary(hours) {
     <span><b>${km(moves.reduce((a, s) => a + s.dist_m, 0))}</b> walked</span>
     <span><b>${stays.length}</b> stops</span>
     <span><b>${dur(down.reduce((a, s) => a + s.duration_s, 0))}</b> down</span>
-    <span><b>${rest.length}</b> rest · <b>${down.length - rest.length}</b> eating</span>` : "No positions in the last " + hours + " h.";
+    <span><b>${rest.length}</b> rest · <b>${down.length - rest.length}</b> eating</span>` : `No positions ${when}.`;
   $("#itin").innerHTML = segs.map((s, k) => ({ s, k })).reverse().map(({ s, k }) => s.type === "stay"
     ? `<li data-k="${k}"><span class="num" style="background:${STAY_COLOR(s)}">${P.stopNo.get(k) || "•"}</span>
         <div><b>${hm(s.start)}–${hm(s.end)}</b> · ${dur(s.duration_s)}<br><small>${stayWhat(s)}</small></div></li>`
@@ -643,14 +751,27 @@ async function loadHeat() {
   const own = $("#t-heat-sel").checked && selected;
   $("#t-heat-hours").disabled = !!own;
   $("#t-heat-hours").title = own ? "Following the cow's path window (set it in her panel)" : "Heatmap period";
-  const hours = own ? $("#path-hours").value : $("#t-heat-hours").value;
-  let u = `api/heatmap?hours=${hours}&cell=10`;
+  // one cow: from exactly where her path starts (wiped when she settles at the sleeping area, like the path)
+  let u = own ? `api/heatmap?since=${Math.floor(P ? P.since : Date.now() / 1000 - 86400)}&cell=10`
+    : `api/heatmap?hours=${$("#t-heat-hours").value}&cell=10`;
   if (own) u += `&collar_id=${encodeURIComponent(selected)}`;
   const cells = await get(u);
   // one cow over a few hours is far sparser than the herd; wider spots so they show around the stop markers
-  heatLayer.setOptions(own ? { max: 0.9, radius: 24, blur: 20 } : { max: 3, radius: 14, blur: 16 });
+  heatBase = own ? { max: 0.9, radius_m: 45 } : { max: 3, radius_m: 26 };
+  heatLayer.setOptions(heatScaled());
   heatLayer.setLatLngs(cells);
 }
+// The heatmap is drawn in screen pixels. To keep its colours the same at every zoom, each spot covers a fixed
+// radius in METRES (converted to pixels for the current zoom), and Leaflet.heat's own zoom re-weighting is switched
+// off (maxZoom = the current zoom). Then a colour means the same time-per-area whatever the zoom.
+// ponytail: spots are clamped to 4-60 px, so colours drift slightly when zoomed very far out or right in.
+let heatBase = { max: 3, radius_m: 26 };
+const heatScaled = () => {
+  // capped at 60 px: Leaflet.heat builds each spot with a canvas blur that breaks into quarter-circles when huge
+  // (zoomed right in); past the cap the spots stop growing, which only matters at zoom 18+
+  const r = Math.min(60, Math.max(4, metresToPx(heatBase.radius_m)));
+  return { max: heatBase.max, radius: r, blur: r * 1.1, maxZoom: map.getZoom() };
+};
 
 // ---------------- boundaries: perimeters, rivers, house (editable) ----------------
 let features = [], editing = false, drawing = null;
@@ -678,9 +799,8 @@ function shapeFor(f) { // shapes only take the mouse in edit mode, so they never
     }
     L.marker(f.coords[0], { interactive: editing,
       icon: L.divIcon({ className: "house", html: POINT_ICON[f.kind] || HOUSE_SVG, iconSize: [26, 26] }) })
-      .bindTooltip(f.kind === "tower" ? `${esc(f.name || "Signal tower")} · relays to the house · range ~${f.props.range_m || "?"} m<br><small>future idea, not built yet</small>`
-        : f.kind === "sleep" ? `${esc(f.name || "Sleeping point")} · cows sleep here ${esc(f.props.from || "21:00")}–${esc(f.props.to || "06:00")}`
-        : `${esc(f.name || f.kind)}${f.props.range_m ? ` · range ~${f.props.range_m} m` : ""}`)
+      .bindTooltip(f.kind === "sleep" ? `${esc(f.name || "Sleeping point")} · cows sleep here ${esc(f.props.from || "21:00")}–${esc(f.props.to || "06:00")}`
+        : `${esc(f.name || f.kind)}${f.props.range_m ? ` · LoRa range ~${km(f.props.range_m)}` : ""}`)
       .addTo(g);
   } else if (f.geom === "line") {
     if (f.props.width_m) { // river boundaries: a wide band in real metres under the centre line
@@ -702,7 +822,6 @@ function drawFeatures() {
   featLayer.clearLayers();
   editLayer.clearLayers();
   if (!$("#t-feat").checked) return;
-  drawLinks();
   for (const f of features) {
     const shape = shapeFor(f).addTo(featLayer);
     if (editing) {
@@ -752,27 +871,8 @@ function addHandles(f) {
   }
 }
 
-function drawLinks() { // dashed line tower -> what it relays to; red dashed + warning when a tower reaches nothing
-  if (!$("#t-signal").checked) return;
-  const { linked, links, towers } = linkedTowers();
-  for (const [a, b] of links) {
-    L.polyline([a.coords[0], b.coords[0]], { color: "#e2ccff", weight: 3, dashArray: "3 7", interactive: false }).addTo(featLayer);
-  }
-  const houses = features.filter((f) => f.kind === "house" && f.geom === "point");
-  for (const t of towers.filter((t) => !linked.has(t.id))) {
-    const near = houses.concat(towers.filter((o) => o !== t))
-      .sort((x, y) => map.distance(x.coords[0], t.coords[0]) - map.distance(y.coords[0], t.coords[0]))[0];
-    if (near) {
-      L.polyline([near.coords[0], t.coords[0]], { color: "#ff3b3b", weight: 2, dashArray: "2 6", interactive: false })
-        .bindTooltip(`not linked: ${Math.round(map.distance(near.coords[0], t.coords[0]))} m, out of range`, { permanent: true, className: "warn-tip" })
-        .addTo(featLayer);
-    }
-  }
-}
-
 function liveRedraw() { // while dragging: redraw shapes only, keep the handles
   featLayer.clearLayers();
-  drawLinks();
   for (const g of features) shapeFor(g).addTo(featLayer);
 }
 
@@ -907,9 +1007,31 @@ function bindToolbar() {
   });
   $("#itin").addEventListener("mouseleave", () => highlightSeg(-1));
   $("#scrub").oninput = () => scrubTo(Number($("#scrub").value));
-  $("#path-hours").onchange = () => { loadPath(); loadHeat(); };
+  $("#path-hours").onchange = () => loadPath().then(loadHeat);
+  // bottom-bar trend charts: hover = vertical cursor + that day's value
+  const tTip = document.createElement("div");
+  tTip.className = "c-tip t-tip"; tTip.hidden = true; document.body.appendChild(tTip);
+  $("#daily").addEventListener("mousemove", (e) => {
+    const svg = e.target.closest("svg.trend");
+    for (const o of document.querySelectorAll("svg.trend .t-cross:not([hidden])")) if (!svg || !svg.contains(o)) o.setAttribute("hidden", "");
+    if (!svg) { tTip.hidden = true; return; }
+    const r = svg.getBoundingClientRect(), f = (e.clientX - r.left) / r.width, col = trendTips[svg.dataset.col];
+    if (!col || !col.tips.length) return;
+    const p = col.tips.reduce((b, t) => (Math.abs(t.at - f) < Math.abs(b.at - f) ? t : b));
+    const cross = svg.querySelector(".t-cross");
+    cross.setAttribute("x1", p.at * 100); cross.setAttribute("x2", p.at * 100); cross.removeAttribute("hidden");
+    tTip.innerHTML = `<b>${esc(p.day)}</b> ${esc(String(p.text))}${col.usual ? `<br><span class="muted">usual ${esc(col.usual)}</span>` : ""}`;
+    tTip.hidden = false;
+    tTip.style.left = Math.min(e.clientX + 12, innerWidth - tTip.offsetWidth - 4) + "px";
+    tTip.style.top = (r.top - tTip.offsetHeight - 6) + "px";
+  });
+  $("#daily").addEventListener("mouseleave", () => {
+    tTip.hidden = true;
+    for (const o of document.querySelectorAll("svg.trend .t-cross")) o.setAttribute("hidden", "");
+  });
+  $("#t-labels").onchange = $("#t-icons").onchange = () => refreshMarkerClasses();
   $("#close").onclick = () => {
-    $("#detail").hidden = true; $("#daily-bar").hidden = true; selected = null; setLive(null);
+    $("#detail").hidden = true; $("#daily-bar").hidden = true; setLive(null, selected); selected = null;
     document.body.classList.remove("detail-open");
     $("#t-heat-sel").checked = false;
     pathLayer.clearLayers();

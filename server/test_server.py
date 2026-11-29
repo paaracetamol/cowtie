@@ -119,25 +119,34 @@ tl = timeline(rows)["segments"]
 assert [s["type"] for s in tl] == ["stay"], [s["type"] for s in tl]
 print("ok merge")
 
-# signal: house + chained towers; a cow outside every linked area is "missing"
-from server import covered, linked_radios  # noqa: E402
-def pt(kind, lat, lon, r):
-    return {"kind": kind, "geom": "point", "props": {"range_m": r}, "coords": [[lat, lon]]}
-net = [pt("house", 38.9, -8.9, 500), pt("tower", 38.904, -8.9, 300),   # ~445 m: linked by the house's range
-       pt("tower", 38.95, -8.9, 300)]                                    # ~5.5 km away: isolated
-radios = linked_radios(net)
-assert len(radios) == 2, radios
-assert covered(38.9065, -8.9, radios)          # 290 m past the tower, which is linked
-assert not covered(38.95, -8.9, radios)        # next to the isolated tower only
+# signal: the house LoRa gateway covers range_m (default LORA_RANGE_M); towers are gone (ignored if any remain)
+from server import LORA_RANGE_M, covered, linked_radios  # noqa: E402
+pt = lambda kind, lat, lon, r=None: {"kind": kind, "geom": "point", "coords": [[lat, lon]],  # noqa: E731
+                                     "props": {} if r is None else {"range_m": r}}
+radios = linked_radios([pt("house", 38.9, -8.9), pt("tower", 38.95, -8.9, 300)])
+assert radios == [(38.9, -8.9, LORA_RANGE_M)]
+assert covered(38.93, -8.9, radios)            # ~3.3 km out: LoRa still hears her
+assert not covered(38.95, -8.9, radios)        # ~5.5 km: out of range, even next to an old tower
+assert linked_radios([pt("house", 38.9, -8.9, 200)]) == [(38.9, -8.9, 200)]
 st = Store(":memory:")
-for f in net:
-    st.save_feature(parse_feature(f))
+st.save_feature(parse_feature(pt("house", 38.9, -8.9, 2000)))
 now = int(__import__("time").time())
 st.insert(parse_reading({**example, "collar_id": "IN", "ts": now, "lat": 38.9, "lon": -8.9}))
 st.insert(parse_reading({**example, "collar_id": "OUT", "ts": now, "lat": 38.93, "lon": -8.9}))
 st.insert(parse_reading({**example, "collar_id": "QUIET", "ts": now - 3600, "lat": 38.9, "lon": -8.9}))
 m = {c["collar_id"]: c["missing"] for c in st.cows()}
 assert m == {"IN": False, "OUT": True, "QUIET": True}, m
+# path reset: wiped once she settles at a sleeping point (30 min+, or the sim says she's asleep)
+from server import path_start  # noqa: E402
+bed = [{"coords": [[38.9, -8.9]], "props": {"radius_m": 40}}]
+def fixes(spec):  # [(ts, metres north of the bed)]
+    return [{"ts": t, "fix": 1, "lat": 38.9 + m / 111320, "lon": -8.9} for t, m in spec]
+day = [(0, 300), (7200, 300), (10000, 10), (10060, 45), (10120, 10), (14000, 10), (20000, 300), (30000, 300)]
+assert path_start(fixes(day), bed) == 10000                       # slept 10000-14000 (60 s blip ignored), now out
+assert path_start(fixes(day[:5]), bed) is None                    # just arrived (2 min): not settled yet
+assert path_start(fixes(day[:5]), bed, asleep=True) == 10000      # ... unless the sim says she's asleep
+assert path_start(fixes(day[:6]), bed) == 10000                   # settled: wiped from her arrival
+assert path_start(fixes([(0, 300), (100, 300)]), bed) is None
 print("ok missing")
 
 # sleeping points: out in the open during sleep time is flagged; daytime never is
@@ -348,6 +357,7 @@ for bad in ({"verdict": "maybe"}, {"verdict": "real", "note": 5}):
     except BadRequest:
         pass
 # end to end: Store.cows() opens a missing alert and gives the cow a status
-assert a["status"] in ("act", "watch") and any(x["kind"] == "unusual" for x in a["alerts"]), a["alerts"]
-assert any(r["kind"] == "unusual" for r in st.alerts(0, "A"))
+# (a slowly worsening day reads as early illness, the more specific explanation of "unusual")
+assert a["status"] in ("act", "watch") and any(x["kind"] in ("unusual", "ill") for x in a["alerts"]), a["alerts"]
+assert any(r["kind"] in ("unusual", "ill") for r in st.alerts(0, "A"))
 print("ok alerts")

@@ -719,22 +719,13 @@ def inside_perimeters(lat, lon, perimeters):
     return False
 
 
+LORA_RANGE_M = 5000  # house = LoRa gateway; rural LoRa reaches kilometres (RESEARCH.md: ~15-20 km line of sight)
+
+
 def linked_radios(features):
-    """House routers + signal towers that reach a house (directly or via other towers).
-    A link works when the two are within either one's range. Returns [(lat, lon, range_m)]."""
-    radios = [f for f in features if f["geom"] == "point" and f["kind"] in ("house", "tower")]
-    rng = lambda f: (f.get("props") or {}).get("range_m", 0)  # noqa: E731
-    linked = [f for f in radios if f["kind"] == "house"]
-    rest = [f for f in radios if f["kind"] == "tower"]
-    grew = True
-    while grew:
-        grew = False
-        for t in rest[:]:
-            if any(haversine_m(*t["coords"][0], *o["coords"][0]) <= max(rng(t), rng(o)) for o in linked):
-                linked.append(t)
-                rest.remove(t)
-                grew = True
-    return [(*f["coords"][0], rng(f)) for f in linked]
+    """The house LoRa gateways' coverage: [(lat, lon, range_m)]. (Relay towers are gone: LoRa reaches far enough.)"""
+    return [(*f["coords"][0], (f.get("props") or {}).get("range_m", LORA_RANGE_M))
+            for f in features if f["geom"] == "point" and f["kind"] == "house"]
 
 
 def covered(lat, lon, radios):
@@ -753,9 +744,43 @@ def _minutes(hhmm):
     return int(h) * 60 + int(m)
 
 
+PATH_STEP_S = 5     # her path is built from one fix per this many seconds
+BED_LEAVE_S = 600   # out of the sleeping area at least this long before coming back counts as a new arrival
+BED_SETTLE_S = 1800  # in the sleeping area this long = she's settled for the night: her path is wiped from there
+
+
+def bed_stays(rows, sleeps):
+    """rows: one cow's readings (ts, fix, lat, lon), sorted. -> [(arrival ts, last ts inside)] of her stays at a
+    sleeping point, oldest first. GPS jitter at the edge of the radius (out for < BED_LEAVE_S) doesn't end a stay."""
+    stays, out_since = [], None
+    for r in rows:
+        if not r["fix"] or r["lat"] is None:
+            continue
+        if at_sleeping_point(r["lat"], r["lon"], sleeps):
+            if stays and (out_since is None or r["ts"] - out_since < BED_LEAVE_S):
+                stays[-1][1] = r["ts"]
+            else:
+                stays.append([r["ts"], r["ts"]])
+            out_since = None
+        elif out_since is None:
+            out_since = r["ts"]
+    return [tuple(x) for x in stays]
+
+
+def path_start(rows, sleeps, asleep=False):
+    """Where her path should start, or None for the whole window: the arrival of her latest stay at a sleeping point
+    that lasted BED_SETTLE_S (she slept there), or of the stay she is in now if `asleep` (the simulator says so).
+    So the path is wiped once she settles for the night, and the next day starts fresh from her bed."""
+    stays = bed_stays(rows, sleeps)
+    if asleep and stays:
+        return stays[-1][0]
+    return next((a for a, b in reversed(stays) if b - a >= BED_SETTLE_S), None)
+
+
 # test controls shared by the dashboard and the simulator (in memory, gone on restart):
 # live = the cow open in the dashboard (the sim sends her every second); clock = force "day"/"night" for sleep logic
-SIM = {"live": None, "live_until": 0, "clock": None}
+# intents = what each simulated cow is up to ("going to sleep area", "grazing"...), shown on the map to debug the sim
+SIM = {"live": None, "live_until": 0, "clock": None, "intents": {}, "open": {}}  # open: collar_id -> expiry, every dashboard
 
 
 def in_window(now_min, frm, to):
@@ -964,6 +989,7 @@ class Store:
                 self.db.execute(f"ALTER TABLE reading ADD COLUMN {k} INTEGER")
         self.lock = threading.Lock()  # ponytail: one global lock, fine for a PoC herd
         self.hlock = threading.Lock()  # health caches below
+        self.cows_lock, self._cows = threading.Lock(), None  # cows() cache
         self._days, self._days_at, self._days_key, self._today = {}, {}, None, None
         self.herd_alert = None
 
@@ -982,6 +1008,7 @@ class Store:
         return rows
 
     def save_feature(self, f, fid=None):
+        self._cows = None  # status depends on this: recompute on the next cows()
         with self.lock, self.db:
             args = (f["kind"], f["geom"], f["name"], json.dumps(f["coords"]), json.dumps(f["props"]))
             if fid is None:
@@ -993,6 +1020,7 @@ class Store:
             return fid
 
     def delete_feature(self, fid):
+        self._cows = None  # status depends on this: recompute on the next cows()
         with self.lock, self.db:
             if not self.db.execute("DELETE FROM feature WHERE id=?", (fid,)).rowcount:
                 raise LookupError
@@ -1034,7 +1062,8 @@ class Store:
                 self._days.pop(time.strftime("%Y-%m-%d", time.localtime(r["ts"])), None)
         return cur.rowcount == 1
 
-    def update_profile(self, cid, d):
+    def update_profile(self, cid, d, only_empty=False):
+        self._cows = None  # status depends on this: recompute on the next cows()
         fields = {k: d[k] for k in PROFILE_FIELDS if k in d}
         for k, v in fields.items():
             if v is not None and (not isinstance(v, str) or len(v) > 500):
@@ -1042,15 +1071,29 @@ class Store:
         with self.lock, self.db:
             self.db.execute("INSERT OR IGNORE INTO cow (collar_id) VALUES (?)", (cid,))
             for k, v in fields.items():
-                self.db.execute(f"UPDATE cow SET {k}=? WHERE collar_id=?", (v, cid))
+                self.db.execute(f"UPDATE cow SET {k}=? WHERE collar_id=?"
+                                + (f" AND ({k} IS NULL OR {k}='')" if only_empty else ""), (v, cid))
 
     def q(self, sql, args=()):
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, args)]
 
+    COWS_TTL_S = 5  # the full status pass (distances, health, alerts) is reused this long; positions are always fresh
+    LIVE_FIELDS = ("ts", "lat", "lon", "temp_c", "batt_mv", "fix", "last_lat", "last_lon")
+
     def cows(self):
-        day_start = int(time.time()) - 86400
-        rows = self.q("""
+        """Every cow with her status. The dashboard polls this every second while a cow is open: the expensive pass
+        (_cows_full) runs at most every COWS_TTL_S; in between only each cow's latest reading is re-read."""
+        with self.cows_lock:  # one full pass at a time (dashboard + the background alert thread)
+            if self._cows and time.time() - self._cows[0] < self.COWS_TTL_S:
+                live = {r["collar_id"]: r for r in self._latest()}
+                return [{**c, **{k: live[c["collar_id"]][k] for k in self.LIVE_FIELDS}} if c["collar_id"] in live else c
+                        for c in self._cows[1]]
+            self._cows = (time.time(), self._cows_full())
+            return self._cows[1]
+
+    def _latest(self):
+        return self.q("""
             SELECT c.*, r.ts, r.lat, r.lon, r.temp_c, r.batt_mv, r.fix,
                    (SELECT lat FROM reading WHERE collar_id=c.collar_id AND fix=1
                     ORDER BY ts DESC LIMIT 1) AS last_lat,
@@ -1060,10 +1103,18 @@ class Store:
             LEFT JOIN reading r ON r.collar_id=c.collar_id
              AND r.ts=(SELECT MAX(ts) FROM reading WHERE collar_id=c.collar_id)
             ORDER BY c.collar_id""")
+
+    def _cows_full(self):
+        day_start = int(time.time()) - 86400
+        rows = self._latest()
         pts, recent = {}, {}
         for p in self.q("SELECT collar_id, ts, fix, lat, lon, hdop, temp_c, rest_s, graze_s, walk_s, batt_mv "
                         "FROM reading WHERE ts>=? ORDER BY ts", (day_start,)):
-            pts.setdefault(p["collar_id"], []).append((p["ts"], p["lat"], p["lon"], p["hdop"]))
+            mine = pts.setdefault(p["collar_id"], [])
+            # distance on one fix per DIST_STEP_S, like the health check: GPS jitter between fast (live) fixes would
+            # add up to fake metres, and it's far cheaper
+            if not mine or p["ts"] - mine[-1][0] >= DIST_STEP_S or not p["fix"]:
+                mine.append((p["ts"], p["lat"] if p["fix"] else None, p["lon"], p["hdop"]))
             recent.setdefault(p["collar_id"], []).append(p)
         hour_temp = {}  # each cow's mean collar temp over the last hour (a fallen collar reads air temperature)
         for cid, rs in recent.items():
@@ -1101,7 +1152,8 @@ class Store:
             # missing: last position outside every linked signal area, or the collar went quiet
             # her slow cadence (90th pct of recent gaps), so a burst of fast/live readings or a changed
             # interval never makes a normal report look late
-            gaps = sorted(b[0] - a[0] for a, b in zip(mine[-50:], mine[-49:]))
+            stamps = [r["ts"] for r in recent.get(c["collar_id"], [])[-50:]]  # every reading, not the thinned ones
+            gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
             expected = gaps[int(len(gaps) * 0.9)] if gaps else 300
             reasons = []
             # inside a perimeter she is where she should be: never missing (only a long-dead collar counts)
@@ -1178,6 +1230,7 @@ class Store:
         return [_titled(r) for r in self.q(sql + " ORDER BY a.closed IS NOT NULL, a.opened DESC", args)]
 
     def set_verdict(self, aid, d):
+        self._cows = None  # a verdict changes her status
         if not isinstance(d, dict) or d.get("verdict") not in VERDICTS + (None,):
             raise BadRequest(f"verdict must be one of {', '.join(VERDICTS)} or null")
         note = d.get("note")
@@ -1188,14 +1241,33 @@ class Store:
                                    (d.get("verdict"), note or None, int(time.time()), aid)).rowcount:
                 raise LookupError
 
-    def timeline(self, cid, since):
-        return timeline(self.q("SELECT ts, fix, lat, lon, alt, hdop, rest_s, graze_s FROM reading "
-                               "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since)))
+    def timeline(self, cid, since, from_bed=False):
+        """from_bed: start at her latest arrival at a sleeping point (within the window), so the path resets daily."""
+        rows, kept = self.q("SELECT ts, fix, lat, lon, alt, hdop, rest_s, graze_s FROM reading "
+                            "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since)), []
+        for r in rows:  # live mode sends a fix every second; one per PATH_STEP_S is plenty (the path is smoothed anyway)
+            if not kept or r["ts"] - kept[-1]["ts"] >= PATH_STEP_S:
+                kept.append(r)
+            else:  # keep the activity counters of the dropped readings (down detection reads them)
+                for k in ("rest_s", "graze_s"):
+                    if r[k] is not None:
+                        kept[-1][k] = (kept[-1][k] or 0) + r[k]
+        rows = kept
+        if from_bed:
+            sleeps = [f for f in self.features() if f["kind"] == "sleep" and f["geom"] == "point"]
+            since = path_start(rows, sleeps, SIM["intents"].get(cid) == "sleeping") or since
+            rows = [r for r in rows if r["ts"] >= since]
+        return {**timeline(rows), "t0": since}
 
     def perimeters(self):
         return [f for f in self.features() if f["kind"] == "perimeter" and f["geom"] == "polygon"]
 
-    def track(self, cid, since):
+    def track(self, cid, since, bucket=None):
+        """Her raw readings, or with `bucket` (s) one averaged row per bucket (the 24 h temperature chart)."""
+        if bucket:
+            return self.q("SELECT CAST(ts / ? AS INT) * ? + ? / 2 AS ts, AVG(temp_c) AS temp_c, AVG(batt_mv) AS batt_mv "
+                          "FROM reading WHERE collar_id=? AND ts>=? GROUP BY CAST(ts / ? AS INT) ORDER BY 1",
+                          (bucket, bucket, bucket, cid, since, bucket))
         return self.q("SELECT ts, fix, lat, lon, alt, hdop, sats, temp_c, batt_mv FROM reading "
                       "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since))
 
@@ -1303,6 +1375,7 @@ class Store:
         return self.q("SELECT * FROM health_event WHERE collar_id=? AND ts>=? ORDER BY ts DESC", (cid, since))
 
     def add_health_event(self, cid, e):
+        self._cows = None  # status depends on this: recompute on the next cows()
         with self.lock, self.db:
             self.db.execute("INSERT OR IGNORE INTO cow (collar_id) VALUES (?)", (cid,))
             eid = self.db.execute("INSERT INTO health_event (collar_id, ts, kind, value, notes) VALUES (?,?,?,?,?)",
@@ -1311,6 +1384,7 @@ class Store:
         return eid
 
     def delete_health_event(self, eid):
+        self._cows = None  # status depends on this: recompute on the next cows()
         row = self.q("SELECT ts FROM health_event WHERE id=?", (eid,))
         with self.lock, self.db:
             if not self.db.execute("DELETE FROM health_event WHERE id=?", (eid,)).rowcount:
@@ -1386,20 +1460,36 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(url.query)
         try:
             if method == "POST" and parts == ["api", "telemetry"]:
-                r = parse_reading(self.read_json())
+                body = self.read_json()
+                r = parse_reading(body)
                 new = self.store.insert(r)
+                if isinstance(body, dict) and isinstance(body.get("profile"), dict):  # collar-set defaults
+                    self.store.update_profile(r["collar_id"], body["profile"], only_empty=True)
                 print(f"{'new' if new else 'dup'} {r['collar_id']} seq={r['seq']} "
                       f"fix={bool(r['fix'])} t={r['temp_c']} batt={r['batt_mv']}", flush=True)
-                return self.send_json(201 if new else 200, {"ok": True, "duplicate": not new})
+                return self.send_json(201 if new else 200, {"ok": True, "duplicate": not new, "now": int(time.time()),
+                                                            "interval": 1 if SIM["open"].get(r["collar_id"], 0) > time.time() else 30})
             if parts == ["api", "sim"]:
                 if method == "PUT":
                     b = self.read_json()
                     if "live" in b:
                         SIM["live"], SIM["live_until"] = b["live"], time.time() + 30
+                        if b["live"]:  # several dashboards can each have a cow open; each renews every 10 s
+                            now = time.time()
+                            SIM["open"] = {k: t for k, t in SIM["open"].items() if t > now}
+                            SIM["open"][str(b["live"])[:40]] = now + 30
+                    if b.get("close") and b.get("close") != b.get("live"):
+                        SIM["open"].pop(str(b["close"]), None)
                     if "clock" in b and b["clock"] in (None, "day", "night"):
                         SIM["clock"] = b["clock"]
+                    if isinstance(b.get("intents"), dict):  # debug only: short strings per collar
+                        SIM["intents"] = {str(k)[:40]: str(v)[:60] for k, v in list(b["intents"].items())[:500]}
                 return self.send_json(200, {"live": SIM["live"] if SIM["live_until"] > time.time() else None,
-                                            "clock": SIM["clock"]})
+                                            "clock": SIM["clock"], "intents": SIM["intents"],
+                                            "now": int(time.time())})  # collars without GNSS set their clock here
+            if method == "GET" and len(parts) == 3 and parts[:2] == ["api", "collar"]:  # collar asks: am I open?
+                return self.send_json(200, {"interval": 1 if SIM["open"].get(parts[2], 0) > time.time() else 30,
+                                            "now": int(time.time())})
             if method == "GET" and parts == ["api", "farm"]:
                 farm = json.loads(FARM_FILE.read_text())
                 return self.send_json(200, {k: farm[k] for k in ("name", "center", "tiles")})
@@ -1420,7 +1510,8 @@ class Handler(BaseHTTPRequestHandler):
                 hours = float(qs.get("hours", ["24"])[0])
                 cell = min(max(float(qs.get("cell", ["10"])[0]), 2), 500)
                 cid = qs.get("collar_id", [None])[0]
-                return self.send_json(200, self.store.heatmap(int(time.time() - hours * 3600), cell, cid))
+                since = int(float(qs["since"][0])) if "since" in qs else int(time.time() - hours * 3600)  # exact start
+                return self.send_json(200, self.store.heatmap(since, cell, cid))
             if method == "GET" and parts == ["api", "cows"]:
                 return self.send_json(200, self.store.cows())
             if len(parts) >= 3 and parts[:2] == ["api", "cows"]:
@@ -1430,10 +1521,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(200, {"ok": True})
                 if method == "GET" and parts[3:] == ["track"]:
                     hours = float(qs.get("hours", ["24"])[0])
-                    return self.send_json(200, self.store.track(cid, int(time.time() - hours * 3600)))
+                    bucket = int(qs["bucket"][0]) if "bucket" in qs and qs["bucket"][0].isdigit() else None
+                    return self.send_json(200, self.store.track(cid, int(time.time() - hours * 3600), bucket or None))
                 if method == "GET" and parts[3:] == ["timeline"]:
                     hours = float(qs.get("hours", ["6"])[0])
-                    return self.send_json(200, self.store.timeline(cid, int(time.time() - hours * 3600)))
+                    return self.send_json(200, self.store.timeline(cid, int(time.time() - hours * 3600),
+                                                                   qs.get("since", [""])[0] == "sleep"))
                 if method == "GET" and parts[3:] == ["episodes"]:
                     hours = float(qs.get("hours", ["24"])[0])
                     return self.send_json(200, self.store.episodes(cid, int(time.time() - hours * 3600)))
