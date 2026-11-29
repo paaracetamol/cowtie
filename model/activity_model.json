@@ -1,33 +1,103 @@
 {
- "scale": [
-  0.1602,
-  0.2453,
-  0.1361,
-  1.0346,
-  1.0578
- ],
- "centroids": {
-  "grazing": [
-   0.2716,
-   0.6548,
-   0.6665,
-   1.7463,
-   1.8638
-  ],
-  "resting": [
-   0.334,
-   0.2043,
-   0.8933,
-   -0.1061,
-   -0.0547
-  ],
-  "walking": [
-   0.2086,
-   0.2937,
-   0.9084,
-   1.1227,
-   1.1039
-  ]
+ "classes": {
+  "grazing": {
+   "mean": [
+    0.2716,
+    0.6548,
+    0.6665,
+    1.0886,
+    1.8638,
+    0.5039,
+    0.8157,
+    0.5651,
+    0.4441,
+    0.1688
+   ],
+   "sd": [
+    0.1422,
+    0.1523,
+    0.0989,
+    0.2432,
+    0.2827,
+    0.2644,
+    0.2936,
+    0.3061,
+    0.1084,
+    0.0881
+   ],
+   "log_prior": -1.1688
+  },
+  "resting": {
+   "mean": [
+    0.334,
+    0.2043,
+    0.8933,
+    -0.7484,
+    -0.0547,
+    -1.1391,
+    -1.1377,
+    -1.4588,
+    0.3935,
+    0.2464
+   ],
+   "sd": [
+    0.1651,
+    0.1229,
+    0.0803,
+    0.6959,
+    0.6929,
+    0.744,
+    0.7183,
+    0.7255,
+    0.1318,
+    0.1381
+   ],
+   "log_prior": -0.5389
+  },
+  "walking": {
+   "mean": [
+    0.2086,
+    0.2937,
+    0.9084,
+    0.4852,
+    1.1039,
+    0.0674,
+    0.0412,
+    -0.118,
+    0.3879,
+    0.229
+   ],
+   "sd": [
+    0.1265,
+    0.1568,
+    0.0669,
+    0.6274,
+    0.6504,
+    0.6465,
+    0.6504,
+    0.7353,
+    0.1134,
+    0.1122
+   ],
+   "log_prior": -2.2455
+  }
+ },
+ "transitions": {
+  "grazing": {
+   "grazing": 0.9741,
+   "resting": 0.0051,
+   "walking": 0.0209
+  },
+  "resting": {
+   "grazing": 0.0027,
+   "resting": 0.9927,
+   "walking": 0.0047
+  },
+  "walking": {
+   "grazing": 0.1311,
+   "resting": 0.0281,
+   "walking": 0.8407
+  }
  },
  "rate_hz": 10,
  "window": 50,
@@ -35,31 +105,163 @@
   "abs_gx",
   "abs_gy",
   "abs_gz",
-  "log_spread",
-  "log_activity"
+  "log_vedba",
+  "log_jerk",
+  "log_sd_x",
+  "log_sd_y",
+  "log_sd_z",
+  "gait_band",
+  "step_ac"
  ],
  "loco": {
-  "accuracy": 0.896,
+  "accuracy": 0.94,
   "f1": {
-   "grazing": 0.936,
-   "resting": 0.94,
-   "walking": 0.625
+   "grazing": 0.956,
+   "resting": 0.969,
+   "walking": 0.736
   },
   "confusion": {
    "grazing": {
-    "grazing": 1482,
-    "resting": 1,
-    "walking": 140
+    "grazing": 1564,
+    "resting": 8,
+    "walking": 51
    },
    "resting": {
-    "grazing": 13,
-    "resting": 2759,
-    "walking": 275
+    "grazing": 14,
+    "resting": 2946,
+    "walking": 87
    },
    "walking": {
-    "grazing": 47,
-    "resting": 66,
-    "walking": 440
+    "grazing": 70,
+    "resting": 81,
+    "walking": 402
+   }
+  }
+ },
+ "comparison": {
+  "v1 features, nearest centroid (old)": {
+   "accuracy": 0.896,
+   "f1": {
+    "grazing": 0.936,
+    "resting": 0.94,
+    "walking": 0.625
+   },
+   "confusion": {
+    "grazing": {
+     "grazing": 1482,
+     "resting": 1,
+     "walking": 140
+    },
+    "resting": {
+     "grazing": 13,
+     "resting": 2759,
+     "walking": 275
+    },
+    "walking": {
+     "grazing": 47,
+     "resting": 66,
+     "walking": 440
+    }
+   }
+  },
+  "v1 features, naive Bayes": {
+   "accuracy": 0.933,
+   "f1": {
+    "grazing": 0.941,
+    "resting": 0.968,
+    "walking": 0.725
+   },
+   "confusion": {
+    "grazing": {
+     "grazing": 1487,
+     "resting": 20,
+     "walking": 116
+    },
+    "resting": {
+     "grazing": 12,
+     "resting": 2971,
+     "walking": 64
+    },
+    "walking": {
+     "grazing": 37,
+     "resting": 99,
+     "walking": 417
+    }
+   }
+  },
+  "v2 features, nearest centroid": {
+   "accuracy": 0.91,
+   "f1": {
+    "grazing": 0.944,
+    "resting": 0.949,
+    "walking": 0.655
+   },
+   "confusion": {
+    "grazing": {
+     "grazing": 1499,
+     "resting": 0,
+     "walking": 124
+    },
+    "resting": {
+     "grazing": 12,
+     "resting": 2820,
+     "walking": 215
+    },
+    "walking": {
+     "grazing": 43,
+     "resting": 76,
+     "walking": 434
+    }
+   }
+  },
+  "v2 features, naive Bayes": {
+   "accuracy": 0.928,
+   "f1": {
+    "grazing": 0.953,
+    "resting": 0.96,
+    "walking": 0.701
+   },
+   "confusion": {
+    "grazing": {
+     "grazing": 1542,
+     "resting": 6,
+     "walking": 75
+    },
+    "resting": {
+     "grazing": 14,
+     "resting": 2890,
+     "walking": 143
+    },
+    "walking": {
+     "grazing": 58,
+     "resting": 79,
+     "walking": 416
+    }
+   }
+  },
+  "v2 features, naive Bayes + HMM filter": {
+   "accuracy": 0.94,
+   "f1": {
+    "grazing": 0.956,
+    "resting": 0.969,
+    "walking": 0.736
+   },
+   "confusion": {
+    "grazing": {
+     "grazing": 1564,
+     "resting": 8,
+     "walking": 51
+    },
+    "resting": {
+     "grazing": 14,
+     "resting": 2946,
+     "walking": 87
+    },
+    "walking": {
+     "grazing": 70,
+     "resting": 81,
+     "walking": 402
+    }
    }
   }
  }

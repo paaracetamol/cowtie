@@ -233,6 +233,31 @@ assert res["metrics"]["rest"]["base"] == "herd" and res["reasons"], res
 assert "milk" not in str(unusual({"milk": None}, usual)["reasons"])          # no milk logged today: not judged
 assert unusual(day(12, 10), [], usual)["metrics"]["milk"]["usual"] is None  # never milked: no herd "usual milk"
 
+# circadian model: expected hourly activity = median of her days; a day with the same shape scores ~1
+from server import SICK_H, health_alerts, rhythm_profile, rhythm_score, sick_cusum, sickness_index  # noqa: E402
+shape = {h: (0.8 if 5 <= h < 9 or 17 <= h < 21 else 0.4 if 9 <= h < 17 else 0.05) for h in range(24)}
+week = [{"act_h": {h: v + 0.02 * (k % 3) for h, v in shape.items()}} for k in range(10)]
+prof = rhythm_profile(week)
+assert set(prof) == set(range(24)) and rhythm_score({"act_h": shape}, prof) > 0.99
+assert rhythm_score({"act_h": {h: 0.4 for h in range(24)}}, prof) is None              # flat: no correlation
+assert rhythm_score({"act_h": {h: shape[h] for h in range(10)}}, prof) is None          # too few hours
+# sickness index: z-scores signed so that sick = positive; about N(0,1) on a normal day
+assert sickness_index({"rest": 2, "walk": -2, "dist_km": -2, "temp": 2}) == 4.0
+assert sickness_index({"rest": 2, "walk": 2}) == 0.0 and sickness_index({"graze": 3}) is None
+assert sickness_index({"rest": 50}) == 4.0                                              # one metric is clipped
+# CUSUM: steady days stay at 0; small daily steps in the sick direction add up to an early "ill" (watch)
+steady = [{"rest": 12 + 0.3 * (k % 3), "graze": 9 - 0.3 * (k % 3), "walk": 1.5 + 0.1 * (k % 2),
+           "dist_km": 3 + 0.2 * (k % 3), "temp": 0.1 * (k % 3)} for k in range(28)]
+assert sick_cusum(steady[0], steady[1:])["s"] == 0
+creep = [{"rest": 12.3 + 0.3 * k, "graze": 8.7 - 0.3 * k, "walk": 1.5 - 0.06 * k, "dist_km": 3.2 - 0.15 * k,
+          "temp": 0.1 + 0.09 * k} for k in range(1, 6)][::-1]                           # newest first
+assert not unusual(creep[0], creep[1:] + steady)["reasons"]                             # no single day is unusual
+sk = sick_cusum(creep[0], creep[1:] + steady)
+assert sk["s"] >= SICK_H and sk["days"] >= 3, sk
+res = health_alerts(creep[0], creep[1:] + steady)
+assert ("ill", "watch") in [(a["kind"], a["severity"]) for a in res["alerts"]], res["alerts"]
+assert not health_alerts(steady[0], steady[1:])["alerts"]
+
 # health log: validated; milk needs a value
 assert parse_health_event({"kind": "milk", "value": 24.5})["value"] == 24.5
 for bad in ({"kind": "milk"}, {"kind": "party"}, {"kind": "vet", "notes": 5}, {"kind": "milk", "value": 900}):

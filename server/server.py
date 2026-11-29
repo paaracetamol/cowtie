@@ -271,7 +271,28 @@ METRICS = (
     # pattern inputs, shown but judged by health_alerts(): busiest 6 h of walking (heat), how far from the herd she gets
     ("walk_peak", "Walking, busiest 6 h", "h", 0.3, False),
     ("herd_m", "Away from herd (p90)", "m", 30, False),
+    # circadian model (rhythm()): how well her day follows her own hour-by-hour activity profile (1 = exactly)
+    ("rhythm", "Daily rhythm", "r", 0.08, False),  # shown, not judged: see README "Circadian model"
 )
+# Circadian behaviour model. Healthy cattle keep a steady 24 h rhythm (graze at dawn and dusk, rest at night); it
+# flattens 1-2 days before a farmer sees disease (Veissier et al. 1989; Wagner et al. 2020, 2021). Her expected
+# activity at each clock hour is the median of her past days at that hour. "rhythm" is the correlation between
+# today's 24 hourly values and that profile, judged like any other metric (against her own past rhythm scores).
+RHYTHM_MIN_S = 1200   # an hour needs this much accelerometer time to count
+RHYTHM_MIN_HOURS = 18  # ... and a day this many such hours to get a rhythm score
+# Sickness index + CUSUM (early illness). The daily check above catches one clearly bad day. Illness usually builds
+# up: each day she rests a little more, grazes, walks and milks a little less and runs a little warmer, and no
+# single metric crosses Z_ALERT for days. Sick animals change all of these together, in a known direction
+# ("sickness behaviour", Hart 1988), so the index adds her daily z-scores signed that way (like commercial health
+# index scores, e.g. Stangaferro et al. 2016), and a one-sided tabular CUSUM (Page 1954) accumulates the index over
+# days: S = max(0, S + index - K), flagged at S >= SICK_H. On the simulator (sim/eval_models.py), at 0.5% false
+# alarms, it flags a gradual illness after ~3.3 days on average against 5.6 for the per-metric check (README).
+# Grazing is left out on purpose: rest + graze + walk = 24 h, so "grazing down" mostly repeats "resting up" and
+# would count the same evidence twice (it raised false alarms 0% -> 1.5% on the simulator).
+SICK_SIGN = {"rest": 1, "walk": -1, "dist_km": -1, "temp": 1, "milk": -1}
+SICK_CLIP = 4.0                    # one metric can't carry the index alone
+DRIFT_DAYS, DRIFT_K, DRIFT_CAP = 7, 0.5, 3.0  # CUSUM over the last week; one wild day adds at most DRIFT_CAP
+SICK_H = 3.5                       # ponytail: tuned on the simulator (0 false alarms in 660 cow-days); retune on a herd
 
 
 def day_metrics(rows, sleeps, t0, t1, milk_kg=None):
@@ -287,6 +308,12 @@ def day_metrics(rows, sleeps, t0, t1, milk_kg=None):
             h = int((r["ts"] - t0) // 3600)
             walk_h[h] = walk_h.get(h, 0) + (r["walk_s"] or 0)
         out["walk_peak"] = round(max(sum(walk_h.get(h + i, 0) for i in range(6)) for h in walk_h) / 3600, 2)
+        act = {}  # by CLOCK hour (0-23): [active s, total s], for the circadian model (rhythm())
+        for r in rows:
+            a = act.setdefault(time.localtime(r["ts"] - 1).tm_hour, [0, 0])  # -1: a reading covers the time before it
+            a[0] += (r["graze_s"] or 0) + (r["walk_s"] or 0)
+            a[1] += sum(r[k] or 0 for k in ACTIVITY)
+        out["act_h"] = {h: round(a / t, 3) for h, (a, t) in act.items() if t >= RHYTHM_MIN_S}
     fx = [r for r in rows if r["fix"] and r["lat"] is not None and (r["hdop"] is None or r["hdop"] <= 5)]
     # each fix stands for the time until the next one (capped: in a long silence we don't know where she was)
     w = [min(b["ts"] - a["ts"], GAP_S) for a, b in zip(fx, fx[1:])] + ([min(t1 - fx[-1]["ts"], GAP_S)] if fx else [])
@@ -362,6 +389,68 @@ def unusual(today, past, herd_past=()):
     return res
 
 
+def _corr(a, b):
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    va, vb = sum((x - ma) ** 2 for x in a), sum((y - mb) ** 2 for y in b)
+    return sum((x - ma) * (y - mb) for x, y in zip(a, b)) / math.sqrt(va * vb) if va > 1e-12 and vb > 1e-12 else None
+
+
+def rhythm_profile(days):
+    """Her expected active share (grazing + walking) at each clock hour: the median over `days` (day_metrics with
+    act_h). -> {hour: share}; hours with under 3 days of data are left out. This is the behaviour prediction:
+    what she should be doing at that hour on a normal day."""
+    by_h = {}
+    for d in days:
+        for h, v in (d.get("act_h") or {}).items():
+            by_h.setdefault(int(h), []).append(v)
+    return {h: round(_median(v), 3) for h, v in by_h.items() if len(v) >= 3}
+
+
+def rhythm_score(day, profile):
+    """Correlation of one day's hourly activity with the profile, or None with under RHYTHM_MIN_HOURS hours."""
+    act = {int(h): v for h, v in ((day or {}).get("act_h") or {}).items()}
+    hours = [h for h in act if h in profile]
+    if len(hours) < RHYTHM_MIN_HOURS:
+        return None
+    r = _corr([act[h] for h in hours], [profile[h] for h in hours])
+    return None if r is None else round(r, 3)
+
+
+def with_rhythm(today, past):
+    """Adds "rhythm" to today (against the profile of all her past days) and to each past day (against the others,
+    so a day isn't compared with itself). past: newest first. -> (today, past, profile)."""
+    profile = rhythm_profile(past)
+    out = []
+    for i, d in enumerate(past):
+        out.append({**d, "rhythm": rhythm_score(d, rhythm_profile(past[:i] + past[i + 1:BASELINE_DAYS + 1]))})
+    return ({**today, "rhythm": rhythm_score(today, profile)} if today is not None else None), out, profile
+
+
+def sickness_index(zs):
+    """{metric: z} -> the signed sum / sqrt(n) over the SICK_SIGN metrics she has (about N(0, 1) on a normal day),
+    or None. Positive = looking sick."""
+    v = [SICK_SIGN[k] * max(-SICK_CLIP, min(SICK_CLIP, zs[k])) for k in SICK_SIGN if zs.get(k) is not None]
+    return sum(v) / math.sqrt(len(v)) if v else None
+
+
+def sick_cusum(today, past):
+    """CUSUM of the sickness index over the last DRIFT_DAYS days, each day's z-scores against the BASELINE_DAYS
+    before it. past: newest first. -> {"index": today's index, "s": CUSUM, "days": days it has been rising,
+    "z": today's z per metric}."""
+    seq, s, days, idx, zs = [today or {}] + list(past), 0.0, 0, None, {}
+    floors = {k: f for k, _, _, f, _ in METRICS}
+    for i in range(min(DRIFT_DAYS, len(seq)) - 1, -1, -1):  # oldest first
+        zs = {k: _z(seq[i].get(k), [d[k] for d in seq[i + 1:i + 1 + BASELINE_DAYS] if d.get(k) is not None],
+                    floors[k]) for k in SICK_SIGN}
+        idx = sickness_index(zs)
+        if idx is None:
+            continue
+        s = max(0.0, s + min(DRIFT_CAP, idx) - DRIFT_K)
+        days = days + 1 if s > 0 else 0
+    return {"index": None if idx is None else round(idx, 2), "s": round(s, 2), "days": days,
+            "z": {k: None if v is None else round(v, 1) for k, v in zs.items()}}
+
+
 # ---------- alerts: what is wrong, how sure, and what the farmer should do ----------
 # kind: (title, default severity, suggested action). "act" = go and see her now, "watch" = keep an eye on her today.
 ALERT_INFO = {
@@ -395,7 +484,7 @@ def make_alert(kind, reason, severity=None):
 
 # ponytail: every threshold below is tuned on the simulator only (sim/eval_unusual.py scores each pattern).
 # Retune on a real herd with the farmer's verdicts (alert.verdict).
-# The walk reading is mostly classifier noise (~9% of resting reads as walking, model/activity_model.json), so a real
+# The walk reading carries classifier noise (~3% of resting reads as walking, model/activity_model.json), so a real
 # doubling of walking shows as +30-60% on it: the walk-based patterns use small floors and an absolute minimum rise.
 HEAT_Z, HEAT_RISE_H, HEAT_FLOOR = 2.5, 0.2, 0.1  # busiest-6-h walking: z above her usual AND this many hours more
 LAME_DAYS, LAME_REST_Z, LAME_MOVE_Z = 3, 1.5, -1.0  # each of the last 3 days: resting up, walking or distance down
@@ -417,7 +506,11 @@ def health_alerts(today, past, herd_past=()):
     """today: day_metrics() of the last 24 h (after relative_temp/relative_herd); past: her previous calendar days,
     NEWEST FIRST; herd_past: the other cows' days. -> unusual() result plus "alerts": specific patterns first
     (heat, lameness, illness, calving, isolation); the generic "unusual" alert only when no pattern explains it."""
+    today, past, profile = with_rhythm(today, list(past))
     res = unusual(today, past, herd_past)
+    res["sickness"] = sick_cusum(today, past)
+    # behaviour prediction for the dashboard: her expected active share per clock hour vs the last 24 h
+    res["rhythm"] = {"expected": profile, "actual": (today or {}).get("act_h") or {}}
     today, alerts = today or {}, []
     own = lambda key, days=past: [d[key] for d in days if d.get(key) is not None]  # noqa: E731
     mz = {k: m["z"] for k, m in res["metrics"].items()}
@@ -436,6 +529,12 @@ def health_alerts(today, past, herd_past=()):
     if (mz.get("rest") or 0) >= ILL_Z and (mz.get("graze") or 0) <= -ILL_Z and (mz.get("temp") or 0) >= ILL_TEMP_Z:
         alerts.append(make_alert("ill", f"Resting {today['rest']:.1f} h, grazing {today['graze']:.1f} h, "
                                         f"{today['temp']:+.1f} °C vs the herd"))
+    elif res["sickness"]["s"] >= SICK_H:  # early: small changes adding up over days, all in the sick direction
+        sk = res["sickness"]
+        parts = [f"{dict((m[0], m[1]) for m in METRICS)[k].lower()} {'up' if v > 0 else 'down'}"
+                 for k, v in sk["z"].items() if v is not None and SICK_SIGN[k] * v >= 1]
+        alerts.append(make_alert("ill", f"Early signs, building for {sk['days']} days: "
+                                        f"{', '.join(parts) or 'small changes across the board'}", "watch"))
     usual_m, now_m = own("herd_m"), today.get("herd_now_m")
     if now_m is not None and len(usual_m) >= ISO_MIN_DAYS:
         u = _median(usual_m)
@@ -505,7 +604,7 @@ def heat_stress(today, past, now):
 
 STILL_R_M = 25          # all fixes within this of her last position = she hasn't moved
 COLLAR_OFF_S = 2 * 3600  # not moved for 2 h AND the accelerometer is dead flat (or the collar is at air temperature)
-COLLAR_FLAT = 0.995      # share of "rest": a cow lying still still twitches (~9% reads as walking, see sim CLASSIFIER)
+COLLAR_FLAT = 0.995      # share of "rest": a cow lying still still twitches (~3% reads as walking, see sim CLASSIFIER)
 COLLAR_COLD_C = -4.0     # collar this much colder than the herd = not on a warm neck
 CAST_S = 4 * 3600        # still this long, mostly resting, away from a sleeping point (healthy cows: sim 3 h+ ~4%/day)
 CAST_REST = 0.8

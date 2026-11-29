@@ -33,7 +33,7 @@ COLLAR_H = {"lying": 0.6}  # neck/collar height in metres; standing (anything el
 # Lying and standing still both read as "rest" at the neck. Numbers: leave-one-cow-out confusion in
 # model/activity_model.json (WASP-lab data); re-copy them after retraining.
 REPORTED = {"lying": "rest", "ruminating": "rest", "grazing": "graze", "walking": "walk"}
-CLASSIFIER = {"rest": (0.905, 0.004, 0.090), "graze": (0.001, 0.913, 0.086), "walk": (0.119, 0.085, 0.796)}
+CLASSIFIER = {"rest": (0.967, 0.005, 0.029), "graze": (0.005, 0.964, 0.031), "walk": (0.146, 0.127, 0.727)}
 ACTIVITY = ("rest_s", "graze_s", "walk_s")
 BUDGET_TAU_S = 8 * 3600  # how far back a cow "remembers" her resting (exponential average)
 BUDGET_GAIN = 6.0        # how strongly she makes up for it (0 = no time budget)
@@ -140,6 +140,7 @@ class Cow:
         # scenario flags
         self.escaped = self.sick = self.offline = self.gps_fail = False
         self.lame = self.cast = self.collar_off = False
+        self.sick_level = 1.0  # 0..1: how ill she is when sick (eval scripts ramp it up for a gradual onset)
         self.heat_until, self.calving_at, self.iso_spot, self._t = 0.0, None, None, 0.0
         self.next_due = 0.0
         self.sent = self.failed = 0
@@ -210,18 +211,23 @@ class Cow:
 
     def _new_state(self, hour):
         w = diurnal_weights(hour)
-        if self.sick:
-            w["lying"] *= 3
-            w["walking"] *= 0.2
-            w["grazing"] *= 0.4
-        elif self.lame:  # hurts to walk: lies down more (where she is), walks little and slowly
+        lvl = self.sick_level if self.sick else 0.0
+        if lvl:
+            # sick cows lose their day/night rhythm as well as their appetite (Veissier 1989, Wagner 2020):
+            # the hour-by-hour weights blend toward the day's average as she gets worse
+            flat = {k: sum(diurnal_weights(h)[k] for h in range(24)) / 24 for k in w}
+            w = {k: (1 - 0.7 * lvl) * w[k] + 0.7 * lvl * flat[k] for k in w}
+            w["lying"] *= 3 ** lvl
+            w["walking"] *= 0.2 ** lvl
+            w["grazing"] *= 0.4 ** lvl
+        if self.lame and not lvl:  # hurts to walk: lies down more (where she is), walks little and slowly
             w["lying"] *= 2.5
             w["walking"] *= 0.25
             w["grazing"] *= 0.8
-        else:
+        if not self.lame and lvl < 1:
             # time budget: rested more than her usual share lately -> less likely to lie down again, and vice versa.
             # ponytail: modelling assumption (healthy cows' daily budgets are fairly steady); BUDGET_GAIN sets how steady
-            f = math.exp(BUDGET_GAIN * (self.rest_target - self.rest_avg))
+            f = math.exp(BUDGET_GAIN * (1 - lvl) * (self.rest_target - self.rest_avg))
             w["lying"] *= f
             w["ruminating"] *= f
             w["grazing"] /= f
@@ -336,7 +342,7 @@ class Cow:
         hour = time.localtime(ts).tm_hour + time.localtime(ts).tm_min / 60
         air = 4 * math.sin((hour - 9) / 24 * 2 * math.pi)  # warmer afternoon
         temp = self.temp_base + 0.4 * air + (0.8 if self.state == "lying" else 0)
-        temp += (2.0 if self.sick else 0) + (2.5 if self.farm.get("heatwave") else 0) + self.rng.gauss(0, 0.15)
+        temp += (2.0 * self.sick_level if self.sick else 0) + (2.5 if self.farm.get("heatwave") else 0) + self.rng.gauss(0, 0.15)
         if self.collar_off:  # on the ground: air temperature, not a warm neck
             temp = 16 + 1.5 * air + (2.5 if self.farm.get("heatwave") else 0) + self.rng.gauss(0, 0.3)
         r = {"v": 1, "collar_id": self.id, "seq": self.seq, "ts": int(ts),

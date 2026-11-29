@@ -1,0 +1,123 @@
+{
+ "classifier": {
+  "v1 features, nearest centroid (old)": {
+   "accuracy": 0.896,
+   "macro_f1": 0.834
+  },
+  "v1 features, naive Bayes": {
+   "accuracy": 0.933,
+   "macro_f1": 0.878
+  },
+  "v2 features, nearest centroid": {
+   "accuracy": 0.91,
+   "macro_f1": 0.849
+  },
+  "v2 features, naive Bayes": {
+   "accuracy": 0.928,
+   "macro_f1": 0.871
+  },
+  "v2 features, naive Bayes + HMM filter": {
+   "accuracy": 0.94,
+   "macro_f1": 0.887
+  }
+ },
+ "detector": {
+  "healthy_cow_days": 660,
+  "sick_cows": 30,
+  "ramp_per_day": 0.12,
+  "daily_z_only": {
+   "false_alarm_rate": 0.0015,
+   "mean_delay_days": 5.63,
+   "caught_within_3_days": 0.0
+  },
+  "sickness_cusum": {
+   "false_alarm_rate": 0.0,
+   "mean_delay_days": 3.23,
+   "caught_within_3_days": 0.767
+  },
+  "sweep_z": [
+   [
+    2.5,
+    0.0258,
+    3.97
+   ],
+   [
+    3.0,
+    0.0091,
+    4.9
+   ],
+   [
+    3.5,
+    0.0015,
+    5.63
+   ],
+   [
+    4.0,
+    0.0015,
+    6.73
+   ],
+   [
+    4.5,
+    0.0,
+    7.33
+   ],
+   [
+    5.0,
+    0.0,
+    7.93
+   ],
+   [
+    6.0,
+    0.0,
+    9.37
+   ],
+   [
+    8.0,
+    0.0,
+    10.63
+   ]
+  ],
+  "sweep_cusum": [
+   [
+    2.0,
+    0.003,
+    2.43
+   ],
+   [
+    2.5,
+    0.0,
+    2.77
+   ],
+   [
+    3.0,
+    0.0,
+    3.07
+   ],
+   [
+    3.5,
+    0.0,
+    3.23
+   ],
+   [
+    4.0,
+    0.0,
+    3.57
+   ],
+   [
+    5.0,
+    0.0,
+    3.97
+   ],
+   [
+    6.0,
+    0.0,
+    4.5
+   ],
+   [
+    8.0,
+    0.0,
+    5.33
+   ]
+  ]
+ }
+}
