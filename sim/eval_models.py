@@ -1,19 +1,4 @@
-"""Evaluate the behaviour and anomaly models and draw the charts in README.md ("Models") into docs/img/.
 
-    python3 sim/eval_models.py          (~3 min)
-
-1. Behaviour classifier: per-class F1 and confusion matrices, old vs new (from model/activity_model.json; run
-   `python3 model/train_activity.py <WASP-lab repo> --compare` first to refresh them).
-2. Anomaly detection on a GRADUAL illness: the cow gets a little sicker every day (sick_level += RAMP per day), the way
-   most disease builds up before it is obvious. Each day is checked like the server does at the end of the day,
-   sweeping the thresholds: false alarms per healthy cow-day against how many days after onset she is first flagged.
-   Compared: the single-day robust z of any metric (Z_ALERT swept) and the CUSUM of the sickness index (SICK_H swept).
-3. The circadian model: one cow's expected hourly activity (median and quartile band of her past days) against a
-   normal day and a sick day.
-4. One trace: the largest single-metric z and the sickness-index CUSUM, day by day, for a cow falling ill.
-Everything runs on the simulator, so the absolute numbers say how the models behave on the simulator's cows, not on a
-real herd (see README).
-"""
 import json
 import math
 import random
@@ -23,17 +8,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "sim"), str(ROOT / "server")]
-import server as S  # noqa: E402
-from eval_unusual import BED, FARM, T0  # noqa: E402
-from sim import Cow  # noqa: E402
+import server as S
+from eval_unusual import BED, FARM, T0
+from sim import Cow
 
 OUT = ROOT / "docs" / "img"
-SEEDS, DAYS, ONSET, RAMP, WATCH = range(30), 36, 26, 0.12, 10  # sick_level 0.12 on day 1 of illness, 0.6 by day 5
+SEEDS, DAYS, ONSET, RAMP, WATCH = range(30), 36, 26, 0.12, 10
 FLAG = [k for k, *_, a in S.METRICS if a]
 
 
 def simulate(seed, days, onset=None, step=300):
-    """-> one day_metrics() per day. From day `onset` on she is sick, sick_level = RAMP * days since onset."""
     cow, out, rows = Cow(seed + 1, FARM, random.Random(seed)), [], []
     for i in range(days * 86400 // step):
         day = i * step // 86400
@@ -50,7 +34,6 @@ def simulate(seed, days, onset=None, step=300):
 
 
 def scores(daily, d):
-    """Day d checked against the days before it (newest first) -> (max |z| over the flagging metrics, sickness CUSUM)."""
     past = daily[max(0, d - S.BASELINE_DAYS - S.DRIFT_DAYS):d][::-1]
     today, past, _ = S.with_rhythm(daily[d], past)
     res = S.unusual(today, past[:S.BASELINE_DAYS])
@@ -59,7 +42,7 @@ def scores(daily, d):
 
 
 def detector_runs():
-    healthy, sick = [], []  # healthy: [(z, s)] per checked cow-day; sick: per cow, [(z, s)] for day 0.. of illness
+    healthy, sick = [], []
     for seed in SEEDS:
         h = simulate(seed, DAYS)
         healthy += [scores(h, d) for d in range(S.MIN_OWN_DAYS + S.DRIFT_DAYS, DAYS)]
@@ -70,16 +53,15 @@ def detector_runs():
 
 
 def operating_curve(healthy, sick, z_alert, sick_h):
-    flag = lambda zs: zs[0] > z_alert or zs[1] >= sick_h  # noqa: E731
+    flag = lambda zs: zs[0] > z_alert or zs[1] >= sick_h
     fa = sum(flag(x) for x in healthy) / len(healthy)
     delays = [next((i + 1 for i, x in enumerate(cow) if flag(x)), WATCH + 1) for cow in sick]
     return fa, sum(delays) / len(delays), sum(d <= 3 for d in delays) / len(delays)
 
 
-# ---------- tiny SVG charts (stdlib only). Palette: dataviz reference palette, light surface ----------
 INK, INK2, GRID, SURF = "#191919", "#666666", "#e6e6e6", "#ffffff"
 SERIES = ["#257de0", "#f47230", "#00b894"]
-SEQ = ["#eef5fd", "#c6dcf7", "#8fbaf0", "#4f93e6", "#257de0", "#1a5aa6", "#103a6b"]  # one hue, light -> dark
+SEQ = ["#eef5fd", "#c6dcf7", "#8fbaf0", "#4f93e6", "#257de0", "#1a5aa6", "#103a6b"]
 FONT = 'font-family="system-ui,-apple-system,Segoe UI,sans-serif"'
 
 
@@ -94,7 +76,6 @@ def _esc(s):
 
 
 def _axes(x0, y0, x1, y1, xt, yt, xl, yl, fx, fy):
-    """Grid, ticks and axis labels. xt/yt: tick values; fx/fy: value -> pixel."""
     b = []
     for v in yt:
         y = fy(v)
@@ -119,11 +100,10 @@ def _legend(items, x, y):
 
 
 def line_chart(path, title, series, xl, yl, xt, yt, band=None, hline=None):
-    """series: [(name, [(x, y)], color, dots)]; band: (color, [(x, lo, hi)]); hline: (y, label). Legend on top."""
     top = 44 + 18 * len(series)
     W, H, x0, y0, x1, y1 = 640, top + 260, 64, top + 210, 620, top + 10
-    fx = lambda v: x0 + (v - xt[0]) / (xt[-1] - xt[0]) * (x1 - x0)  # noqa: E731
-    fy = lambda v: y0 - (v - yt[0]) / (yt[-1] - yt[0]) * (y0 - y1)  # noqa: E731
+    fx = lambda v: x0 + (v - xt[0]) / (xt[-1] - xt[0]) * (x1 - x0)
+    fy = lambda v: y0 - (v - yt[0]) / (yt[-1] - yt[0]) * (y0 - y1)
     b = _axes(x0, y0, x1, y1, xt, yt, xl, yl, fx, fy)
     if band:
         color, pts = band
@@ -145,9 +125,8 @@ def line_chart(path, title, series, xl, yl, xt, yt, band=None, hline=None):
 
 
 def bar_chart(path, title, groups, series, yl, yt):
-    """groups: names on x; series: [(name, [value per group], color)]."""
     W, H, x0, y0, x1, y1 = 640, 340, 64, 290, 620, 100
-    fy = lambda v: y0 - (v - yt[0]) / (yt[-1] - yt[0]) * (y0 - y1)  # noqa: E731
+    fy = lambda v: y0 - (v - yt[0]) / (yt[-1] - yt[0]) * (y0 - y1)
     b = _axes(x0, y0, x1, y1, [], yt, "", yl, lambda v: 0, fy)
     gw = (x1 - x0) / len(groups)
     bw = min(48, (gw - 24) / len(series))
@@ -166,7 +145,6 @@ def bar_chart(path, title, groups, series, yl, yt):
 
 
 def confusion_chart(path, title, panels, labels):
-    """panels: [(subtitle, {truth: {pred: count}})]; cells shaded by the row share (recall)."""
     cell, W, H = 64, 40 + len(panels) * 300, 330
     b = []
     for p, (sub, conf) in enumerate(panels):
@@ -197,7 +175,6 @@ def confusion_chart(path, title, panels, labels):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     summary = {}
-    # 1. classifier
     model = json.loads((ROOT / "model" / "activity_model.json").read_text())
     comp = model.get("comparison") or {}
     old, new = comp.get("v1 features, nearest centroid (old)"), comp.get("v2 features, naive Bayes + HMM filter")
@@ -219,7 +196,6 @@ def main():
     else:
         print("no comparison in activity_model.json: run model/train_activity.py <repo> --compare for chart 1")
 
-    # 2. gradual illness: detection delay vs false alarms
     print("simulating detector runs...")
     healthy, sick = detector_runs()
     zs = [2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 8.0]
@@ -244,7 +220,6 @@ def main():
         "sweep_z": [[z, round(fa, 4), round(d, 2)] for z, (fa, d, _) in zip(zs, only_z)],
         "sweep_cusum": [[h, round(fa, 4), round(d, 2)] for h, (fa, d, _) in zip(hs, with_cusum)]}
 
-    # 3. circadian profile, 4. CUSUM trace: one cow
     seed = 3
     days = simulate(seed, ONSET + 6, onset=ONSET)
     past = days[ONSET - S.BASELINE_DAYS:ONSET]

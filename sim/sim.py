@@ -1,12 +1,4 @@
-"""CowTie herd simulator. Each cow is an independent virtual collar that
-POSTs the same JSON a real ESP32 collar would (see server/PAYLOAD.md).
 
-Run:  python3 sim/sim.py --server http://<server-ip>:8000 --cows 10 --interval 10
-Type `help` at the prompt for commands.
-
-Behaviour numbers (pasture dairy cows): lying ~9-11 h/d, grazing ~7-9 h/d,
-walking ~1 h/d at 0.6-0.9 m/s, 2-7 km/d (Neave 2021, PMC8532695; Massey thesis).
-"""
 import argparse
 import json
 import math
@@ -22,40 +14,37 @@ NAMES = ["Otis", "Miltank", "Clarabelle", "Ferdinanda", "Motorbread", "Ant", "Ke
          "Brisa", "Amora", "Canela"]
 BREEDS = ["Holstein", "Jersey", "Mertolenga", "Alentejana", "Limousin", "Brown Swiss"]
 
-# state: (speed m/s range, typical duration s range)
+
 STATES = {
-    "lying":      ((0.0, 0.0), (600, 5400)),      # short bouts too, so "down" detection has variety
-    "ruminating": ((0.0, 0.02), (900, 2700)),   # standing, chewing
+    "lying":      ((0.0, 0.0), (600, 5400)),
+    "ruminating": ((0.0, 0.02), (900, 2700)),
     "grazing":    ((0.03, 0.12), (1800, 5400)),
     "walking":    ((0.6, 0.9), (60, 600)),
 }
-COLLAR_H = {"lying": 0.6}  # neck/collar height in metres; standing (anything else) = 1.4
+COLLAR_H = {"lying": 0.6}
 
-# What the collar's accelerometer classifier reports for each true state, as (rest, graze, walk) chances.
-# Lying and standing still both read as "rest" at the neck. Numbers: leave-one-cow-out confusion in
-# model/activity_model.json (WASP-lab data); re-copy them after retraining.
+
 REPORTED = {"lying": "rest", "ruminating": "rest", "grazing": "graze", "walking": "walk"}
 CLASSIFIER = {"rest": (0.967, 0.005, 0.029), "graze": (0.005, 0.964, 0.031), "walk": (0.146, 0.127, 0.727)}
 ACTIVITY = ("rest_s", "graze_s", "walk_s")
-BUDGET_TAU_S = 8 * 3600  # how far back a cow "remembers" her resting (exponential average)
-BUDGET_GAIN = 6.0        # how strongly she makes up for it (0 = no time budget)
-# scenarios (sim commands heat / calving): how long each phase lasts
-HEAT_S = 10 * 3600            # oestrus: restless, walks ~2-4x more
-CALVING_RESTLESS_S = 6 * 3600  # restless first, then she walks off alone and lies down
+BUDGET_TAU_S = 8 * 3600
+BUDGET_GAIN = 6.0
+
+HEAT_S = 10 * 3600
+CALVING_RESTLESS_S = 6 * 3600
 
 
 def linked_radios(radios):
-    """[(kind, x, y, range)] -> (x, y, range) of the house LoRa gateways (relay towers are gone: LoRa reaches km)."""
     return [r[1:] for r in radios if r[0] == "house"]
 
 
-LORA_RANGE_M = 5000  # same default as the server's
+LORA_RANGE_M = 5000
 
 
-STAY_OUT_CHANCE = 0.08  # chance a cow ignores the sleeping point on a given night (gets reported)
+STAY_OUT_CHANCE = 0.08
 
 
-CLOCK = {"mode": None}  # `time day|night|auto`: force the sleep window on or off
+CLOCK = {"mode": None}
 
 
 def put_json(server, path, body):
@@ -82,7 +71,6 @@ def point_in_poly(x, y, poly):
 
 
 def random_in_poly(poly, rng, shrink=0.8):
-    """Random point inside the polygon, pulled towards its centre a bit (away from fences)."""
     cx, cy = centroid(poly)
     xs, ys = [p[0] for p in poly], [p[1] for p in poly]
     for _ in range(200):
@@ -97,7 +85,6 @@ def centroid(poly):
 
 
 def diurnal_weights(hour):
-    """Relative chance of entering each state at this hour: graze at dawn/dusk, lie at night."""
     night = hour < 5 or hour >= 22
     dawn_dusk = 5 <= hour < 9 or 17 <= hour < 21
     return {
@@ -113,38 +100,34 @@ class Cow:
         self.rng = rng
         self.farm = farm
         self.id = f"SIM-{n:04d}"
-        # each collar number gets its own name (no repeats within 16 cows; past that, the name plus the number)
         self.name = NAMES[(n - 1) % len(NAMES)] + (f" {n}" if n > len(NAMES) else "")
         self.breed = rng.choice(BREEDS)
-        self.zone_id = None  # set by assign_zone(); None = the circle of --radius around the centre
+        self.zone_id = None
         r = farm["radius"] * math.sqrt(rng.random()) * 0.8
         a = rng.uniform(0, 2 * math.pi)
-        self.x, self.y = r * math.cos(a), r * math.sin(a)  # metres from farm centre
+        self.x, self.y = r * math.cos(a), r * math.sin(a)
         self.heading = rng.uniform(0, 2 * math.pi)
         self.state, self.state_left = "lying", rng.uniform(0, 3600)
         self.speed = 0.0
-        # individuality: each cow has her own baseline temp, pace and restlessness
         self.temp_base = rng.gauss(33.0, 0.6)
         self.pace = rng.uniform(0.8, 1.2)
         self.restless = rng.uniform(0.8, 1.25)
-        self.rest_target = 0.55 - 0.2 * (self.restless - 1)  # share of the day resting (lying + ruminating)
+        self.rest_target = 0.55 - 0.2 * (self.restless - 1)
         self.rest_avg = self.rest_target
         self.batt_mv = rng.randint(4050, 4180)
-        self.seq = int(time.time() * 10000)  # unique across sim restarts (a real collar keeps seq in RTC memory)
-        self.pending = []  # readings not yet accepted by the server (like RTC buffer)
-        # scenario flags
+        self.seq = int(time.time() * 10000)
+        self.pending = []
         self.escaped = self.sick = self.offline = self.gps_fail = False
         self.lame = self.cast = self.collar_off = False
-        self.sick_level = 1.0  # 0..1: how ill she is when sick (eval scripts ramp it up for a gradual onset)
+        self.sick_level = 1.0
         self.heat_until, self.calving_at, self.iso_spot, self._t = 0.0, None, None, 0.0
         self.next_due = 0.0
         self.sent = self.failed = 0
         self.target = None
-        self.counts = [0.0, 0.0, 0.0]  # accelerometer seconds (rest, graze, walk) since the last reading
-        self.clf_rng = random.Random(n)  # own stream, so classifier noise doesn't change how the cow moves
+        self.counts = [0.0, 0.0, 0.0]
+        self.clf_rng = random.Random(n)
         self.make_spots()
 
-    # ---- area (zone polygon from the server, or the default circle) ----
     def area(self):
         z = self.farm["zones"].get(self.zone_id)
         return z["poly"] if z else None
@@ -158,7 +141,6 @@ class Cow:
         return centroid(poly) if poly else (0.0, 0.0)
 
     def make_spots(self):
-        """Favourite spots: 2 shared with the herd in her area (shade, water) + 1 personal."""
         poly, rng = self.area(), self.rng
         if poly:
             shared = self.farm["zones"][self.zone_id]["spots"]
@@ -176,7 +158,6 @@ class Cow:
         if place and self.area():
             self.x, self.y = random_in_poly(self.area(), self.rng)
 
-    # ---- motion ----
     def restless_now(self):
         t = self._t
         return t < self.heat_until or (self.calving_at is not None and t < self.calving_at + CALVING_RESTLESS_S)
@@ -188,7 +169,6 @@ class Cow:
         self.calving_at, self.state_left = t, 0
 
     def isolate(self):
-        """Walk off to the spot of her area farthest from the herd's favourite places, and keep to it."""
         poly, R = self.area(), self.farm["radius"]
         shared = self.farm["zones"][self.zone_id]["spots"] if poly else self.farm["spots"]
         cands = [random_in_poly(poly, self.rng, 0.9) if poly else
@@ -199,7 +179,6 @@ class Cow:
         self.spots, self.target = [self.iso_spot], None
 
     def well(self):
-        """Clear every health scenario."""
         self.sick = self.lame = self.cast = self.collar_off = False
         self.heat_until, self.calving_at, self.iso_spot = 0.0, None, None
         self.make_spots()
@@ -208,27 +187,23 @@ class Cow:
         w = diurnal_weights(hour)
         lvl = self.sick_level if self.sick else 0.0
         if lvl:
-            # sick cows lose their day/night rhythm as well as their appetite (Veissier 1989, Wagner 2020):
-            # the hour-by-hour weights blend toward the day's average as she gets worse
             flat = {k: sum(diurnal_weights(h)[k] for h in range(24)) / 24 for k in w}
             w = {k: (1 - 0.7 * lvl) * w[k] + 0.7 * lvl * flat[k] for k in w}
             w["lying"] *= 3 ** lvl
             w["walking"] *= 0.2 ** lvl
             w["grazing"] *= 0.4 ** lvl
-        if self.lame and not lvl:  # hurts to walk: lies down more (where she is), walks little and slowly
+        if self.lame and not lvl:
             w["lying"] *= 2.5
             w["walking"] *= 0.25
             w["grazing"] *= 0.8
         if not self.lame and lvl < 1:
-            # time budget: rested more than her usual share lately -> less likely to lie down again, and vice versa.
-            # ponytail: modelling assumption (healthy cows' daily budgets are fairly steady); BUDGET_GAIN sets how steady
             f = math.exp(BUDGET_GAIN * (1 - lvl) * (self.rest_target - self.rest_avg))
             w["lying"] *= f
             w["ruminating"] *= f
             w["grazing"] /= f
         w["walking"] *= self.restless
         restless = self.restless_now()
-        if restless:  # heat / before calving: up and down, walking about (steps up 2-4x)
+        if restless:
             w["walking"] *= 8
             w["lying"] *= 0.4
         self.state = self.rng.choices(list(w), weights=list(w.values()))[0]
@@ -236,22 +211,18 @@ class Cow:
         self.state_left = self.rng.uniform(lo, hi) * ((2 if self.state == "walking" else 0.5) if restless else 1)
         slo, shi = STATES[self.state][0]
         self.speed = self.rng.uniform(slo, shi) * self.pace * (0.6 if self.lame else 1)
-        self.turn = self.rng.gauss(0, 0.004)  # new activity, new gentle bend; no sudden heading jumps
-        # restless (heat, before calving): walks about aimlessly instead of to a favourite spot
+        self.turn = self.rng.gauss(0, 0.004)
         self.target = self.rng.choice(self.spots) if self.state == "walking" and not restless else None
         if self.state in ("lying", "ruminating") and not (self.sick or self.lame or restless) and self.rng.random() < 0.75:
-            # (sick or lame: lies where she is; restless: doesn't settle anywhere)
-            # cows rest at favourite places (shade, water): walk there first, settle on arrival
             spot = self.rng.choice(self.spots)
             if math.hypot(spot[0] - self.x, spot[1] - self.y) > 30:
                 self.state, self.target, self.state_left = "walking", spot, 1800
                 self.speed = self.rng.uniform(*STATES["walking"][0]) * self.pace
 
     def step(self, dt, ts):
-        """Advance the cow by dt seconds (sub-stepped so turns look natural)."""
         hour = time.localtime(ts).tm_hour
         t = ts
-        if self.collar_off:  # the collar lies on the ground: no movement, the accelerometer reads dead still
+        if self.collar_off:
             self.counts[0] += dt
             return
         if self.calving_at is not None and ts >= self.calving_at + CALVING_RESTLESS_S and self.iso_spot is None:
@@ -261,7 +232,7 @@ class Cow:
             dt -= h
             t += h
             self._t = t
-            if self.cast:  # cast / injured: down and can't get up
+            if self.cast:
                 self.state, self.speed = "lying", 0.0
             self.counts[self.clf_rng.choices((0, 1, 2), CLASSIFIER[REPORTED[self.state]])[0]] += h
             self.rest_avg += h / BUDGET_TAU_S * ((REPORTED[self.state] == "rest") - self.rest_avg)
@@ -269,7 +240,7 @@ class Cow:
                 continue
             spot = None if self.escaped or self.iso_spot or self.restless_now() else self.sleep_spot(t)
             self._mode = None
-            if spot:  # sleep time: walk to the sleeping point, then lie down there until morning
+            if spot:
                 sx, sy, r = spot
                 d = math.hypot(sx - self.x, sy - self.y)
                 self._mode = "going to sleep area"
@@ -288,21 +259,18 @@ class Cow:
             if self.state_left <= 0:
                 self._new_state(hour)
             hx, hy = self.home()
-            # natural motion: the heading never jumps; it bends (a slowly wandering turn rate) or steers
-            # towards a goal at a limited turn rate, like a real animal
             self.turn = 0.97 * getattr(self, "turn", 0.0) + self.rng.gauss(0, 0.0025 if self.state == "grazing" else 0.0012)
             goal = None
             if self.escaped:
                 self.state, self.speed = "walking", 0.7 * self.pace
                 goal = math.atan2(self.y - hy, self.x - hx)
-            elif not self.inside():  # outside her area (fence, or the perimeter moved): head back in
+            elif not self.inside():
                 self._mode = "heading back in"
                 goal = math.atan2(hy - self.y, hx - self.x)
                 self.speed = max(self.speed, 0.4 * self.pace)
             elif self.target:
                 tx, ty = self.target
                 if math.hypot(tx - self.x, ty - self.y) < 15:
-                    # arrived at a favourite spot: usually settle down here for a while
                     self.target = None
                     self.state = self.rng.choice(("lying", "lying", "ruminating", "grazing"))
                     self.speed = STATES[self.state][0][1] * 0.3
@@ -313,17 +281,15 @@ class Cow:
                 self.heading += self.turn * h
             else:
                 diff = (goal - self.heading + math.pi) % (2 * math.pi) - math.pi
-                max_turn = 0.05 * h  # ~3 degrees per second
+                max_turn = 0.05 * h
                 self.heading += max(-max_turn, min(max_turn, diff)) + self.turn * h * 0.3
-            if self.state == "grazing":  # graze: step, pause, step (speed varies smoothly)
+            if self.state == "grazing":
                 self.speed = max(0.0, min(0.15, self.speed + self.rng.gauss(0, 0.01)))
             self.x += math.cos(self.heading) * self.speed * h
             self.y += math.sin(self.heading) * self.speed * h
-        # ponytail: crude linear drain (~3 mV/day, a collar lasting months); replace with a measured discharge curve
         self.batt_mv = max(3300.0, self.batt_mv - (t - ts) / 86400 * 3)
 
     def intent(self):
-        """What she is up to, in words: a debug label on the dashboard map (sim cows only)."""
         if self.collar_off:
             return "collar fell off"
         if self.cast:
@@ -346,11 +312,10 @@ class Cow:
         return f"sick, {state}" if self.sick else f"lame, {state}" if self.lame else state
 
     def sleep_spot(self, t):
-        """(x, y, radius) of the nearest sleeping point if it's sleep time and she goes there tonight, else None."""
         spots = [s for s in self.farm.get("sleep", []) if in_window(t, s[3], s[4])]
         if not spots:
             return None
-        night = time.strftime("%Y-%m-%d", time.localtime(t - 12 * 3600))  # one decision per night
+        night = time.strftime("%Y-%m-%d", time.localtime(t - 12 * 3600))
         if getattr(self, "_night", None) != night:
             self._night = night
             self.stays_out = self.rng.random() < STAY_OUT_CHANCE
@@ -358,14 +323,13 @@ class Cow:
             return None
         return min(((x, y, r) for x, y, r, _, _ in spots), key=lambda p: math.hypot(p[0] - self.x, p[1] - self.y))
 
-    # ---- sensors ----
     def reading(self, ts):
         self.seq += 1
         hour = time.localtime(ts).tm_hour + time.localtime(ts).tm_min / 60
-        air = 4 * math.sin((hour - 9) / 24 * 2 * math.pi)  # warmer afternoon
+        air = 4 * math.sin((hour - 9) / 24 * 2 * math.pi)
         temp = self.temp_base + 0.4 * air + (0.8 if self.state == "lying" else 0)
         temp += (2.0 * self.sick_level if self.sick else 0) + (2.5 if self.farm.get("heatwave") else 0) + self.rng.gauss(0, 0.15)
-        if self.collar_off:  # on the ground: air temperature, not a warm neck
+        if self.collar_off:
             temp = 16 + 1.5 * air + (2.5 if self.farm.get("heatwave") else 0) + self.rng.gauss(0, 0.3)
         r = {"v": 1, "collar_id": self.id, "seq": self.seq, "ts": int(ts),
              "temp_c": round(temp, 1), "batt_mv": round(self.batt_mv),
@@ -374,7 +338,6 @@ class Cow:
         fix = not self.gps_fail and self.rng.random() > 0.03
         if fix:
             lat0, lon0 = self.farm["lat"], self.farm["lon"]
-            # GNSS error drifts slowly (correlated over ~1-2 min), it doesn't jump every fix
             last = getattr(self, "_noise_ts", ts)
             a = math.exp(-max(ts - last, 0) / 90)
             self._noise_ts = ts
@@ -387,7 +350,6 @@ class Cow:
             r.update(fix=True, hdop=hdop, sats=self.rng.randint(6, 14),
                      lat=round(lat0 + (self.y + ny) / 111320, 6),
                      lon=round(lon0 + (self.x + nx) / (111320 * math.cos(math.radians(lat0))), 6),
-                     # collar height drops when lying; GNSS vertical noise scales with hdop (--alt-noise)
                      alt=round(self.farm["alt"] + (0.05 if self.collar_off else COLLAR_H.get(self.state, 1.4))
                                + self.rng.gauss(0, self.farm["alt_noise"] * hdop), 2))
         else:
@@ -409,7 +371,6 @@ def post(server, payload, timeout=3):
 
 
 def farm_center(server):
-    """Use the farm the server is configured for, so sim and dashboard always line up."""
     try:
         with urllib.request.urlopen(server.rstrip("/") + "/api/farm", timeout=3) as r:
             return json.load(r)["center"]
@@ -419,7 +380,6 @@ def farm_center(server):
 
 
 def known_cows(server):
-    """{collar_id: cow} as the server has them (last position, profile), so a restarted sim continues smoothly."""
     try:
         with urllib.request.urlopen(server.rstrip("/") + "/api/cows", timeout=3) as r:
             return {c["collar_id"]: c for c in json.load(r)}
@@ -428,7 +388,6 @@ def known_cows(server):
 
 
 def put_profile(server, cow, known):
-    """Dummy profile (name, breed, birthday 2-10 years ago). Never overwrites what the server already has."""
     born = time.strftime("%Y-%m-%d", time.localtime(time.time() - cow.rng.uniform(2, 10) * 365.25 * 86400))
     body = {k: v for k, v in (("name", cow.name), ("breed", cow.breed), ("birth_date", born)) if not known.get(k)}
     if not body:
@@ -443,7 +402,6 @@ def put_profile(server, cow, known):
 
 
 def flush(server, cow):
-    """Send buffered readings oldest-first, like the firmware would. Stop on network error."""
     while cow.pending:
         code = post(server, cow.pending[0])
         if code in (200, 201):
@@ -473,7 +431,7 @@ class Herd:
         self.next_sync = 0.0
         self.live, self.next_live, self.next_intents = None, 0.0, 0.0
         self.sync_features()
-        self.known = known_cows(args.server)  # continue where each cow was, no teleport on restart
+        self.known = known_cows(args.server)
         self.add(args.cows)
 
     def to_xy(self, lat, lon):
@@ -481,7 +439,6 @@ class Herd:
         return (lon - lon0) * 111320 * math.cos(math.radians(lat0)), (lat - lat0) * 111320
 
     def sync_features(self):
-        """Pull zones + house from the server, so edits in the dashboard move the herd live."""
         self.next_sync = time.time() + 30
         try:
             with urllib.request.urlopen(self.a.server.rstrip("/") + "/api/features", timeout=3) as r:
@@ -490,7 +447,7 @@ class Herd:
             return
         zones, radios, sleep = {}, [], []
         for f in feats:
-            if f["kind"] in ("perimeter", "zone") and f["geom"] == "polygon":  # cows live inside perimeters
+            if f["kind"] in ("perimeter", "zone") and f["geom"] == "polygon":
                 poly = [self.to_xy(*p) for p in f["coords"]]
                 old = self.farm["zones"].get(f["id"])
                 spots = (old["spots"] if old and old["poly"] == poly
@@ -514,10 +471,9 @@ class Herd:
                 if c.zone_id in gone or (c.zone_id is None and zones):
                     c.assign_zone(self.pick_zone())
                 elif c.zone_id in changed:
-                    c.make_spots()  # zone was edited: new favourite spots inside the new shape
+                    c.make_spots()
 
     def pick_zone(self):
-        """Zone with the fewest cows, so every zone always has cows."""
         if not self.farm["zones"]:
             return None
         count = {z: 0 for z in self.farm["zones"]}
@@ -527,7 +483,6 @@ class Herd:
         return min(sorted(count), key=lambda z: count[z])
 
     def in_wifi(self, c):
-        """--lora (alias --wifi): a collar can only upload within the house gateway's range."""
         return not self.a.wifi or any(math.hypot(c.x - x, c.y - y) <= r for x, y, r in self.farm.get("radios", []))
 
     def add(self, n):
@@ -539,7 +494,7 @@ class Herd:
                 k = self.known.get(c.id, {})
                 if k.get("last_lat") is not None:
                     c.x, c.y = self.to_xy(k["last_lat"], k["last_lon"])
-                c.next_due = time.time() + self.rng.uniform(0, self.a.interval)  # desync collars
+                c.next_due = time.time() + self.rng.uniform(0, self.a.interval)
                 self.cows[c.id] = c
                 self.last_ts[c.id] = time.time()
                 put_profile(self.a.server, c, self.known.get(c.id, {}))
@@ -561,18 +516,17 @@ class Herd:
         print("backfill done", flush=True)
 
     def poll_live(self):
-        """Which cow the dashboard has open: she reports every second."""
         self.next_live = time.time() + 1
         try:
             with urllib.request.urlopen(self.a.server.rstrip("/") + "/api/sim", timeout=2) as r:
                 st = json.load(r)
-            if st.get("clock") != CLOCK["mode"]:  # server restarted: tell it our forced time again
+            if st.get("clock") != CLOCK["mode"]:
                 put_json(self.a.server, "/api/sim", {"clock": CLOCK["mode"]})
         except (urllib.error.URLError, OSError, ValueError):
             return
         live = st.get("live")
         if live != self.live and live in self.cows:
-            self.cows[live].next_due = 0  # start now
+            self.cows[live].next_due = 0
         self.live = live
 
     def tick(self):
@@ -589,20 +543,20 @@ class Herd:
             live = c.id == getattr(self, "live", None)
             c.next_due = now + (1 if live else self.a.interval * self.rng.uniform(0.95, 1.05))
             if c.offline:
-                c.counts = [0.0, 0.0, 0.0]  # dead collar: no reading, no counting
+                c.counts = [0.0, 0.0, 0.0]
                 continue
             c.pending.append(c.reading(now))
-            del c.pending[:-500]  # bounded buffer, oldest lost first
-            if live or self.in_wifi(c):  # live always sends; --lora: only upload within the gateway's range
+            del c.pending[:-500]
+            if live or self.in_wifi(c):
                 flush(self.a.server, c)
-        if now >= self.next_intents:  # debug labels on the dashboard map (sim cows only)
+        if now >= self.next_intents:
             self.next_intents = now + 2
             with self.lock:
                 intents = {c.id: ("collar offline" if c.offline else c.intent()) for c in self.cows.values()}
             try:
                 put_json(self.a.server, "/api/sim", {"intents": intents})
             except (urllib.error.URLError, OSError, ValueError):
-                pass  # server down or restarting: try again in 2 s
+                pass
 
 
 HELP = """commands (ID = SIM-0003 or just 3, 'all' works too):
@@ -655,7 +609,6 @@ def repl(herd, stop):
         try:
             line = input("sim> ").split()
         except EOFError:
-            # no terminal (e.g. run in background): keep simulating
             stop.wait()
             return
         if not line:

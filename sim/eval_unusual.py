@@ -1,15 +1,4 @@
-"""Score the server's per-cow health check (unusual days) against the simulator's ground truth.
 
-Run: python3 sim/eval_unusual.py  -> false alarms per healthy cow-day, and how many sick days are caught.
-Re-run after changing Z_ALERT / METRICS floors / MIN_OWN_DAYS in server/server.py, or BUDGET_* in sim/sim.py.
-Temperature here is the cow's own (one cow, no herd to subtract), and there is no milk.
-
-Then the specific patterns (server.health_alerts / collar_alerts / heat_stress), on a small simulated herd checked
-every hour like the live server: false alarms per healthy cow-day for each alert kind, and for each scenario
-(heat, lame, sick, calving, isolate, cast, collar-off, heatwave) whether its alert fired in time.
-  python3 sim/eval_unusual.py            both parts (~3 min)
-  python3 sim/eval_unusual.py patterns   only the patterns
-"""
 import bisect
 import copy
 import random
@@ -19,18 +8,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "sim"), str(ROOT / "server")]
-from server import (BASELINE_DAYS, MIN_OWN_DAYS, collar_alerts, day_metrics, health_alerts, heat_stress,  # noqa: E402
+from server import (BASELINE_DAYS, MIN_OWN_DAYS, collar_alerts, day_metrics, health_alerts, heat_stress,
                     at_sleeping_point, relative_herd, relative_temp, unusual)
-from sim import Cow  # noqa: E402
+from sim import Cow
 
 FARM = {"lat": 38.9, "lon": -8.9, "alt": 5, "radius": 300, "spots": [(50, 50), (-80, 20)], "alt_noise": 0.25,
         "zones": {}, "house": None, "sleep": [(0.0, 0.0, 40, "21:00", "06:00")]}
-BED = [{"coords": [[38.9, -8.9]], "props": {"radius_m": 40}}]  # the same sleeping point, as the server sees it
-T0 = time.mktime((2026, 3, 1, 0, 0, 0, 0, 0, -1))  # fixed local midnight: the sim's day/night follows the clock
+BED = [{"coords": [[38.9, -8.9]], "props": {"radius_m": 40}}]
+T0 = time.mktime((2026, 3, 1, 0, 0, 0, 0, 0, -1))
 
 
 def run(seed, days, sick_from=None, step=300):
-    """-> one day_metrics() per day, day 0 first. The cow is sick from day `sick_from` on."""
     cow, out, rows = Cow(seed + 1, FARM, random.Random(seed)), [], []
     for i in range(days * 86400 // step):
         cow.sick = sick_from is not None and i * step >= sick_from * 86400
@@ -45,21 +33,18 @@ def run(seed, days, sick_from=None, step=300):
 
 
 def verdict(daily, today):
-    """Check day `today` against the days before it, as the server would at the end of that day."""
     return unusual(daily[today], daily[max(0, today - BASELINE_DAYS):today])["reasons"]
 
 
 class Herd:
-    """A few cows in one paddock, checked every hour the way Store.cows()/Store.health() would."""
     STEP = 300
 
     def __init__(self, seed, n=6):
         self.cows = [Cow(seed * 100 + k + 1, FARM, random.Random(seed * 100 + k)) for k in range(n)]
         self.rows = {c.id: [] for c in self.cows}
-        self.t, self.days = T0, []  # self.days: one relative {cid: profile} per calendar day, oldest first
+        self.t, self.days = T0, []
 
     def run(self, hours, check=None):
-        """Advance; call check(alerts_by_cow, t) every hour. alerts_by_cow: {cid: set of kinds} (+ "HERD")."""
         for i in range(int(hours * 3600 // self.STEP)):
             for c in self.cows:
                 c.step(self.STEP, self.t)
@@ -75,7 +60,7 @@ class Herd:
 
     def _window(self, cid, t0, t1):
         rs = self.rows[cid]
-        ts = [r["ts"] for r in rs]  # ponytail: rebuilt per call; fine for a few cows
+        ts = [r["ts"] for r in rs]
         return rs[bisect.bisect_left(ts, t0):bisect.bisect_left(ts, t1)]
 
     def alerts(self):
@@ -102,7 +87,6 @@ class Herd:
         return out
 
 
-# scenario: (what to do to cow 0, hours to watch, alert kinds that count as caught)
 SCENARIOS = {
     "heat": (lambda h, c: c.start_heat(h.t), 14, {"heat"}),
     "lame": (lambda h, c: setattr(c, "lame", True), 4 * 24, {"lame"}),
@@ -125,7 +109,7 @@ def eval_patterns(seeds=range(4), days=14, branch_day=10):
             for cid, kinds in al.items():
                 for k in kinds:
                     fired.setdefault(k, set()).add((cid, day))
-        herd.run(branch_day * 24 - 10, note)  # branch at 14:00: heat stress needs the afternoon
+        herd.run(branch_day * 24 - 10, note)
         snap = copy.deepcopy(herd)
         herd.run(days * 24 - (branch_day * 24 - 10), note)
         cow_days += len(herd.cows) * (days - MIN_OWN_DAYS)

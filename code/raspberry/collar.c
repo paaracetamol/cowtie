@@ -1,8 +1,5 @@
-// CowTie collar on a Pico W: joins WiFi and posts a reading to the server
-// (see server/PAYLOAD.md). Position comes from an L76K GNSS on UART0 (GP0/GP1);
-// without a fix it sends fix:false. Temperature, battery and activity are still
-// fake. The LED blinks each time the server accepts a reading. The server reply sets the next interval:
-// 1 s while the cow is open in the dashboard, otherwise 30 s.
+
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,24 +16,23 @@
 #define WIFI_PASS "manopila"
 #endif
 #ifndef SERVER_IP
-#define SERVER_IP "172.20.10.3"  // laptop on the hotspot; check with `ip -4 addr`
+#define SERVER_IP "172.20.10.3"
 #endif
 #define SERVER_PORT 8000
 #define GNSS_UART uart0
 #define GNSS_BAUD 9600
-#define GNSS_TX_PIN 0  // Pico TX -> module RX
-#define GNSS_RX_PIN 1  // Pico RX <- module TX
-#define FIX_MAX_AGE_US 5000000  // a fix older than this (module stopped talking) counts as no fix
+#define GNSS_TX_PIN 0
+#define GNSS_RX_PIN 1
+#define FIX_MAX_AGE_US 5000000
 
-// ---- GNSS: parse $xxGGA sentences into the latest fix ----
 static struct {
     bool fix;
     double lat, lon, alt, hdop;
     int sats;
-    uint64_t at_us;  // when the last GGA arrived
+    uint64_t at_us;
 } gnss;
 
-static double to_decimal(const char *v, char hemi) {  // ddmm.mmmm -> signed degrees
+static double to_decimal(const char *v, char hemi) {
     double raw = atof(v);
     int deg = (int)(raw / 100.0);
     double dec = deg + (raw - deg * 100.0) / 60.0;
@@ -57,7 +53,7 @@ static void gnss_line(char *line) {
     char *f[16];
     int n = 0;
     f[n++] = line;
-    for (char *p = line; *p && n < 16; p++)  // split on commas, keeping empty fields
+    for (char *p = line; *p && n < 16; p++)
         if (*p == ',') *p = 0, f[n++] = p + 1;
     if (n < 10 || strlen(f[0]) != 6 || strcmp(f[0] + 3, "GGA")) return;
     gnss.at_us = time_us_64();
@@ -71,7 +67,6 @@ static void gnss_line(char *line) {
     }
 }
 
-// Drain the UART. Its FIFO holds 32 chars (~30 ms at 9600 baud), so every wait loop calls this.
 static void gnss_poll(void) {
     static char line[128];
     static int idx = 0;
@@ -87,7 +82,7 @@ static void gnss_poll(void) {
     }
 }
 
-static void idle_ms(int ms) {  // sleep while keeping the GNSS UART drained
+static void idle_ms(int ms) {
     absolute_time_t until = make_timeout_time_ms(ms);
     while (!time_reached(until)) gnss_poll(), sleep_ms(5);
 }
@@ -101,7 +96,7 @@ typedef struct {
 
 static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) {
     http_t *h = arg;
-    if (!p) {  // server closed: response complete
+    if (!p) {
         tcp_arg(pcb, NULL);
         tcp_close(pcb);
         h->done = true;
@@ -123,10 +118,9 @@ static err_t on_connected(void *arg, struct tcp_pcb *pcb, err_t err) {
 }
 
 static void on_err(void *arg, err_t err) {
-    if (arg) ((http_t *)arg)->done = true;  // pcb already freed by lwIP
+    if (arg) ((http_t *)arg)->done = true;
 }
 
-// Blocking HTTP request. Returns the response body or NULL.
 static char *http(http_t *h, const char *method, const char *path, const char *body) {
     static char req[1024];
     snprintf(req, sizeof req,
@@ -150,7 +144,7 @@ static char *http(http_t *h, const char *method, const char *path, const char *b
 
     absolute_time_t until = make_timeout_time_ms(5000);
     while (!h->done && !time_reached(until)) gnss_poll(), sleep_ms(5);
-    if (!h->done) {  // timeout: drop the connection
+    if (!h->done) {
         cyw43_arch_lwip_begin();
         tcp_arg(pcb, NULL);
         tcp_abort(pcb);
@@ -158,7 +152,7 @@ static char *http(http_t *h, const char *method, const char *path, const char *b
         return NULL;
     }
     char *b = strstr(h->rx, "\r\n\r\n");
-    return (b && strncmp(h->rx + 9, "20", 2) == 0) ? b + 4 : NULL;  // 200/201 only
+    return (b && strncmp(h->rx + 9, "20", 2) == 0) ? b + 4 : NULL;
 }
 
 static long long json_int(const char *s, const char *key) {
@@ -170,7 +164,7 @@ static void led(bool on) { cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on); }
 
 int main(void) {
     stdio_init_all();
-    for (int i = 0; i < 30 && !stdio_usb_connected(); i++) sleep_ms(100);  // let a serial monitor attach
+    for (int i = 0; i < 30 && !stdio_usb_connected(); i++) sleep_ms(100);
     printf("collar boot\n");
     uart_init(GNSS_UART, GNSS_BAUD);
     gpio_set_function(GNSS_TX_PIN, GPIO_FUNC_UART);
@@ -184,7 +178,7 @@ int main(void) {
     snprintf(id, sizeof id, "CT-%02X%02X%02X", mac[3], mac[4], mac[5]);
 
     static http_t h;
-    long long base_ts = 0;  // server clock at base_us; the Pico has no RTC
+    long long base_ts = 0;
     uint64_t base_us = 0;
     int interval = 30;
     long long last_ts = 0;
@@ -210,12 +204,12 @@ int main(void) {
 
         uint64_t t0 = time_us_64();
         long long ts = base_ts + (long long)((t0 - base_us) / 1000000);
-        if (ts <= last_ts) ts = last_ts + 1;  // resync uses whole seconds and can step back; seq must stay unique
-        // Fake sensors until NTC/accelerometer are wired.
-        int dt = last_ts ? (int)(ts - last_ts) : interval;  // activity must cover the time since the last reading
+        if (ts <= last_ts) ts = last_ts + 1;
+
+        int dt = last_ts ? (int)(ts - last_ts) : interval;
         last_ts = ts;
         int rest = dt * (40 + rand() % 30) / 100, walk = dt * (rand() % 10) / 100, graze = dt - rest - walk;
-        batt_mv -= rand() % 3 == 0;  // slow fake discharge
+        batt_mv -= rand() % 3 == 0;
         if (batt_mv < 3500) batt_mv = 4150;
         bool fix = gnss.fix && t0 - gnss.at_us < FIX_MAX_AGE_US;
         char pos[96];
@@ -225,7 +219,7 @@ int main(void) {
         else
             snprintf(pos, sizeof pos, "\"fix\":false,");
         char body[512];
-        // seq = ts: unique across reboots without flash, as long as we send at most 1/s
+
         snprintf(body, sizeof body,
                  "{\"v\":1,\"collar_id\":\"%s\",\"seq\":%lld,\"ts\":%lld,%s\"sats\":%d,"
                  "\"temp_c\":%.1f,\"batt_mv\":%d,\"rest_s\":%d,\"graze_s\":%d,\"walk_s\":%d,"
@@ -235,16 +229,15 @@ int main(void) {
                  31.0 + (rand() % 20) / 10.0, batt_mv, rest, graze, walk);
 
         char *b = http(&h, "POST", "/api/telemetry", body);
-        if (b) led(true), idle_ms(200), led(false);  // blink = the server accepted the reading
+        if (b) led(true), idle_ms(200), led(false);
 
         if (b) {
             long long iv = json_int(b, "\"interval\":"), now = json_int(b, "\"now\":");
             if (iv > 0) interval = (int)iv;
-            if (now > 0) base_ts = now, base_us = time_us_64();  // resync, the crystal drifts
+            if (now > 0) base_ts = now, base_us = time_us_64();
         }
         printf("%s seq=%lld %s next=%ds gnss=%s sats=%d\n", id, ts, b ? "ok" : "FAILED", interval,
                fix ? "fix" : (gnss.at_us ? "no fix" : "silent"), gnss.sats);
-        // ponytail: a failed reading is dropped, not buffered; add a RAM queue when GNSS data matters
 
         uint64_t next = t0 + (uint64_t)interval * 1000000;
         char path[32];
@@ -252,9 +245,9 @@ int main(void) {
         while (time_us_64() < next) {
             idle_ms(1000);
             if (interval == 1) continue;
-            // ponytail: polls every second even in slow mode; fine on WiFi, a battery collar would need push/LoRa downlink
+
             char *r = http(&h, "GET", path, NULL);
-            if (r && json_int(r, "\"interval\":") == 1) {  // just opened in a dashboard: report now
+            if (r && json_int(r, "\"interval\":") == 1) {
                 interval = 1;
                 break;
             }

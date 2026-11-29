@@ -1,8 +1,8 @@
-/* CowTie design system: every surface, chip, button and table uses these tokens. */
+
 :root {
-  --bg: #f3f4f1;          /* page */
-  --surface: #ffffff;     /* panels, cards, map overlays */
-  --surface-2: #f6f7f4;   /* insets: charts, hover, chips */
+  --bg: #f3f4f1;
+  --surface: #ffffff;
+  --surface-2: #f6f7f4;
   --line: #e3e6e0;
   --text: #1c2420;
   --muted: #6b746e;
@@ -25,20 +25,17 @@ h2 { margin: 0 0 var(--gap); font-size: 20px; }
 h3 { margin: 20px 0 6px; font-size: 14px; }
 .muted { color: var(--muted); font-size: var(--fs-s); margin: 4px 0; }
 
-/* buttons + inputs: one look */
 button { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 3px 10px; cursor: pointer; }
 button:hover { background: var(--surface-2); }
 button.on, #t-edit.on { background: var(--brand); border-color: var(--brand); color: #fff; }
 input, select, textarea { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 4px 6px; background: var(--surface); }
 input[type=checkbox] { accent-color: var(--brand); }
 
-/* status chip: the one way status is shown */
 .st { display: inline-block; border-radius: var(--radius-sm); padding: 1px 6px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: #fff; margin-right: 6px; vertical-align: 1px; }
 .st.act { background: var(--act); } .st.watch { background: var(--watch); } .st.ok { background: var(--ok); }
 .pill { border-radius: 0; padding: 1px 8px; font-size: var(--fs-xs); font-weight: 600; color: #fff; }
 .pill.ok { background: var(--ok); } .pill.bad { background: var(--act); } .pill.learn { background: var(--muted); }
 
-/* layout */
 header { display: flex; align-items: baseline; gap: 16px; padding: 10px 16px; background: var(--brand); color: #fff; }
 header h1 { margin: 0; font-size: 18px; }
 #summary { font-weight: 600; }
@@ -48,7 +45,6 @@ aside { width: 300px; overflow-y: auto; background: var(--surface); border-right
 #map-wrap { flex: 1; position: relative; }
 #map { position: absolute; inset: 0; background: var(--bg); }
 
-/* tabs */
 #tabs { display: flex; position: sticky; top: 0; z-index: 1; background: var(--surface); border-bottom: 1px solid var(--line); }
 #tabs button { flex: 1; border: 0; border-radius: 0; background: none; padding: 10px; font-size: 14px; font-weight: 600; color: var(--muted); }
 #tabs button.on { color: var(--text); box-shadow: inset 0 -2px var(--text); }
@@ -56,7 +52,6 @@ aside { width: 300px; overflow-y: auto; background: var(--surface); border-right
 #alert-count:not(:empty)::before { content: "("; } #alert-count:not(:empty)::after { content: ")"; }
 #alert-count:empty { display: none; }
 
-/* cow list + alert list share one row style */
 #cows, #alerts { list-style: none; margin: 0; padding: 0; }
 #cows li, #alerts li { padding: 10px 12px; border-bottom: 1px solid var(--line); cursor: pointer; }
 #cows li:hover, #alerts li:hover { background: var(--surface-2); }
@@ -69,7 +64,6 @@ aside { width: 300px; overflow-y: auto; background: var(--surface); border-right
 #alerts li.closed { opacity: .55; }
 #alerts .acts { margin-top: 6px; display: flex; gap: 4px; flex-wrap: wrap; }
 
-/* cow panel */
 #detail { position: absolute; right: 0; top: 0; bottom: 0; width: 360px; overflow-y: auto; background: var(--surface); border-left: 1px solid var(--line); padding: 16px; z-index: 1000; }
 #close { position: absolute; right: 8px; top: 6px; border: 0; background: none; font-size: 22px; padding: 0 6px; }
 #d-status { border-radius: var(--radius); padding: 10px 12px; font-size: 13px; border: 1px solid var(--line); background: var(--surface-2); }
@@ -80,15 +74,12 @@ aside { width: 300px; overflow-y: auto; background: var(--surface); border-right
 #profile label { display: grid; font-size: var(--fs-s); color: var(--muted); }
 #profile button { justify-self: start; }
 
-/* tables (panel, daily, health card) */
 table { width: 100%; border-collapse: collapse; font-size: var(--fs-s); }
 th { text-align: left; font-weight: 600; color: var(--muted); font-size: var(--fs-xs); }
 th, td { padding: 4px 6px 4px 0; border-bottom: 1px solid var(--line); }
 tr.bad td { color: var(--act); font-weight: 600; }
 tr.watch td { color: var(--watch); }
 
-/* charts */
-/* charts: one ink line per row, recessive grid, hover crosshair + tooltip */
 .chart { position: relative; border: 1px solid var(--line); }
 .chart svg { display: block; }
 .c-lab { font: 600 11px system-ui, sans-serif; fill: var(--text); }
@@ -103,7 +94,6 @@ tr.watch td { color: var(--watch); }
   font-size: var(--fs-xs); pointer-events: none; white-space: nowrap; line-height: 1.4; }
 .legend { font-size: var(--fs-xs); color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 6px 0; }
 
-/* map overlays: toolbar, clock, health card all share the card look */
 #toolbar, .clock, .health { background: var(--surface); color: var(--text); border-radius: var(--radius); box-shadow: var(--shadow); font-size: var(--fs-s); }
 #toolbar { position: absolute; top: 0; left: 0; border-top: 0 !important; border-left: 0 !important; z-index: 900; padding: 8px 10px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; max-width: 440px; }
 #edit-tools { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; }
@@ -126,7 +116,6 @@ body.detail-open .leaflet-right { right: 360px; }
 .health .h-cow:hover b { text-decoration: underline; }
 .health .h-note { color: var(--muted); font-size: var(--fs-xs); margin: 6px 0 0; }
 
-/* health log */
 #hlog { display: flex; flex-wrap: wrap; gap: 4px; }
 #hlog input[name=value] { width: 70px; } #hlog input[name=notes] { flex: 1; min-width: 120px; }
 #hlog-list { list-style: none; padding: 0; margin: 6px 0; font-size: var(--fs-s); }
@@ -134,7 +123,6 @@ body.detail-open .leaflet-right { right: 360px; }
 #hlog-list button { float: right; border: 0; background: none; color: var(--muted); }
 #hlog-list .kind { font-weight: 600; margin: 0 4px 0 0; text-transform: capitalize; }
 
-/* cow markers: colour = status */
 .cow { background: #2e9e4f; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 1px #0006; cursor: pointer; }
 .cow.s-watch { background: var(--watch); }
 .cow.s-act { background: var(--act); animation: pulse 1.2s infinite; }
@@ -145,7 +133,6 @@ body.detail-open .leaflet-right { right: 360px; }
 .miss-label, .warn-tip { background: var(--act); color: #fff; border: 0; font: 700 10px/1 system-ui, sans-serif; }
 .miss-label { position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%); padding: 2px 4px; white-space: nowrap; }
 
-/* boundary editing */
 .house { filter: drop-shadow(0 0 2px #000); }
 .node { background: #fff; border: 2px solid var(--brand); border-radius: 50%; }
 .node.big { border-width: 3px; }
@@ -155,7 +142,6 @@ body.detail-open .leaflet-right { right: 360px; }
 .feat-form { display: grid; gap: 4px; font-size: var(--fs-s); }
 .drawing #map { cursor: crosshair; }
 
-/* path */
 .stop span, .num { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; border-radius: 50%;
   border: 2px solid var(--brand); font: 700 11px/1 system-ui, sans-serif; color: #111; }
 .arrow { pointer-events: none; }
@@ -183,24 +169,21 @@ body.detail-open .leaflet-right { right: 360px; }
 
 @media (max-width: 700px) { aside { width: 150px; } #detail { width: 100%; } }
 
-/* square + solid: hard 1px edges, no shadows, no rounding */
 #toolbar, .clock, .health, #detail, aside { border: 1px solid var(--line); }
 .leaflet-bar, .leaflet-bar a, .leaflet-popup-content-wrapper, .leaflet-tooltip { border-radius: 0 !important; box-shadow: none !important; }
 .leaflet-bar { border: 1px solid var(--line) !important; }
 .health tr td, .health th { border-color: var(--line); }
 
-/* overlays sit flush on the map edges */
 .leaflet-control { margin: 0 !important; border-radius: 0 !important; }
 .leaflet-top.leaflet-right .leaflet-control { border-top: 0; border-right: 0; }
 .leaflet-bottom.leaflet-right .health { border-bottom: 0; border-right: 0; }
 .health { max-height: calc(100vh - 160px); }
-/* status in plain words: colour of the problem line only */
+
 .todo.act { color: var(--act); font-weight: 600; } .todo.watch { color: var(--watch); font-weight: 600; }
 #alerts .name { font-weight: 600; }
 .pill { background: none !important; padding: 0; font-size: var(--fs-s); }
 .pill.bad { color: var(--act); } .pill.ok, .pill.learn { color: var(--muted); }
 
-/* cow rows: name left, plain status word right */
 #cows li { display: grid; grid-template-columns: 1fr auto; column-gap: 8px; }
 #cows li > :not(.name):not(.word) { grid-column: 1 / -1; }
 .word { font-size: var(--fs-s); color: var(--muted); }
@@ -208,7 +191,6 @@ body.detail-open .leaflet-right { right: 360px; }
 #d-status { border-radius: 0; }
 .c-cross[hidden], .c-tip[hidden] { display: none; }
 
-/* day-by-day strip: along the bottom of the map, between the two sidebars */
 #daily-bar { position: absolute; left: 0; right: 0; bottom: 0; z-index: 950; background: var(--surface); border-top: 1px solid var(--line); padding: 4px 12px 2px; }
 body.detail-open #daily-bar { right: 360px; }
 #daily-bar h3 { margin: 0 0 4px; font-size: 13px; }
@@ -224,38 +206,35 @@ body.detail-open #daily-bar { right: 360px; }
 body.detail-open .leaflet-bottom { bottom: var(--daily-h, 0); }
 
 #daily tr.today th, #daily tr.today td { font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.5; }
-/* toolbar folds into one button */
+
 #tb-toggle { border: 0; background: none; font-weight: 600; padding: 2px 4px; }
 #tb-toggle .arr { display: inline-block; transition: transform .15s; }
 #toolbar:not(.collapsed) #tb-toggle .arr { transform: rotate(90deg); }
 #toolbar.collapsed > :not(#tb-toggle) { display: none !important; }
 #toolbar.collapsed { padding: 4px 6px; }
 
-/* markers glide between fixes (not while the zoom changes their pixel positions) */
 .cow { transition: transform 1s linear; }
 .leaflet-zoom-anim .cow, .no-glide .cow { transition: none; }
-/* side label beside a cow: name, her alert, and (simulated cows) what she's doing */
+
 .side-label { position: absolute; left: 18px; top: 50%; transform: translateY(-50%); display: grid; white-space: nowrap; pointer-events: none;
   background: #000b; color: #fff; padding: 0 3px; font: 700 8px/1.1 system-ui, sans-serif; }
 .side-label b, .side-label i, .side-label small { font: inherit; }
 .side-label small { color: #bbb; }
 .side-label.watch i { color: #ffb84d; } .side-label.act i { color: #ff7b73; }
 
-/* pixel-art cows (toolbar "Icons"): no dot; status shows as a coloured glow */
 .cow.sprite { background: none; border: 0; border-radius: 0; box-shadow: none; animation: none; }
 .cow-px { width: 30px; height: 30px; display: block; overflow: visible; filter: drop-shadow(0 0 1px #fff) drop-shadow(0 1px 1px #0008); }
 .cow.west .cow-px { transform: scaleX(-1); }
 .cow.s-watch .cow-px { filter: drop-shadow(0 0 1.5px var(--watch)) drop-shadow(0 0 1.5px var(--watch)); }
 .cow.s-act .cow-px { filter: drop-shadow(0 0 2px var(--act)) drop-shadow(0 0 2px var(--act)); }
 .cow.sel .cow-px { filter: drop-shadow(0 0 1.5px #000) drop-shadow(0 0 2px #fff); }
-/* walking: the whole picture rocks side to side with a little hop (rotate/translate compose with the west flip) */
+
 .cow.walk .cow-px { animation: wobble .6s ease-in-out infinite; transform-origin: 50% 90%; }
 @keyframes wobble { 0%, 100% { rotate: -7deg; translate: 0 0; } 25% { translate: 0 -1.5px; }
   50% { rotate: 7deg; translate: 0 0; } 75% { translate: 0 -1.5px; } }
 .sprite .side-label { left: 30px; }
 .sprite .miss-label { bottom: 30px; }
 
-/* bottom bar: today's numbers (red/amber vs her usual), then a 14-day trend per column */
 #daily tr.today td.bad { color: var(--act); } #daily tr.today td.watch { color: var(--watch); }
 #daily tr.trends th, #daily tr.trends td { padding-top: 1px; padding-bottom: 1px; vertical-align: middle; }
 #daily tr.trends th { font-weight: 600; color: var(--muted); font-size: var(--fs-xs); line-height: 1.2; }

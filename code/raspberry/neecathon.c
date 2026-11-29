@@ -6,15 +6,14 @@
 
 #define GNSS_UART     uart0
 #define GNSS_BAUD     9600
-#define GNSS_TX_PIN   0   // Pico TX -> module RX
-#define GNSS_RX_PIN   1   // Pico RX <- module TX
+#define GNSS_TX_PIN   0
+#define GNSS_RX_PIN   1
 
-#define PRINT_RAW 0   // set to 1 to also print every raw NMEA sentence
+#define PRINT_RAW 0
 
 #define MAX_LINE      128
 #define MAX_FIELDS    24
 
-// ddmm.mmmm (or dddmm.mmmm) -> signed decimal degrees
 static double to_decimal(const char *v, char hemi) {
     if (!v[0]) return 0.0;
     double raw = atof(v);
@@ -23,7 +22,6 @@ static double to_decimal(const char *v, char hemi) {
     return (hemi == 'S' || hemi == 'W') ? -dec : dec;
 }
 
-// Line looks like: $GNGGA,....*7A
 static bool checksum_ok(const char *line) {
     if (line[0] != '$') return false;
     const char *star = strchr(line, '*');
@@ -33,7 +31,6 @@ static bool checksum_ok(const char *line) {
     return calc == (uint8_t)strtol(star + 1, NULL, 16);
 }
 
-// Split in place on commas, keeping empty fields (strtok would skip them)
 static int split_fields(char *s, char *fields[], int max) {
     int n = 0;
     fields[n++] = s;
@@ -53,12 +50,11 @@ static void process_line(const char *line) {
     strncpy(buf, line, MAX_LINE - 1);
     buf[MAX_LINE - 1] = '\0';
     char *star = strchr(buf, '*');
-    if (star) *star = '\0';          // drop checksum
+    if (star) *star = '\0';
 
     char *f[MAX_FIELDS];
     int n = split_fields(buf, f, MAX_FIELDS);
 
-    // f[0] = "$GNGGA" / "$GPGGA" etc. -> compare last 3 letters
     if (strlen(f[0]) == 6 && strcmp(f[0] + 3, "GGA") == 0 && n >= 10) {
         int quality = f[6][0] ? atoi(f[6]) : 0;
         if (quality == 0) {
@@ -74,7 +70,7 @@ static void process_line(const char *line) {
 
 int main(void) {
     stdio_init_all();
-    sleep_ms(2000);   // give USB serial time to connect
+    sleep_ms(2000);
 
     uart_init(GNSS_UART, GNSS_BAUD);
     gpio_set_function(GNSS_TX_PIN, GPIO_FUNC_UART);
@@ -88,7 +84,7 @@ int main(void) {
         while (uart_is_readable(GNSS_UART)) {
             char c = uart_getc(GNSS_UART);
 
-            if (c == '$') idx = 0;                 // start of a new sentence
+            if (c == '$') idx = 0;
             if (c == '\n' || c == '\r') {
                 if (idx > 0) {
                     line[idx] = '\0';

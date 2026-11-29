@@ -1,7 +1,6 @@
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 
-// Pico W: the onboard LED hangs off the CYW43 wifi chip, not a plain GPIO.
 int main(void) {
     if (cyw43_arch_init()) return 1;
     bool on = false;

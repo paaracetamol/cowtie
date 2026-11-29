@@ -1,14 +1,14 @@
-const STALE_S = 15 * 60; // no reading for 15 min = stale
-const KIND_STYLE = { // unknown kinds fall back to "default"; add more here freely
+const STALE_S = 15 * 60;
+const KIND_STYLE = {
   perimeter: { color: "#ffd400", weight: 2.5, fillOpacity: 0.06 },
   river: { color: "#3fa7ff", weight: 5, opacity: 0.9 },
   house: { color: "#ffffff", weight: 1, dashArray: "4 4", fillOpacity: 0.06 },
-  sleep: { color: "#7fd3ff", weight: 2, fillOpacity: 0.15 }, // where the cows should spend the night
+  sleep: { color: "#7fd3ff", weight: 2, fillOpacity: 0.15 },
   default: { color: "#ffffff", weight: 2, fillOpacity: 0.1 },
 };
-// props offered in the editor, by kind (then by geometry); any other prop already on a feature is shown too
+
 const DEFAULT_PROPS = {
-  perimeter: { margin_m: 15 }, river: { width_m: 35 }, house: { range_m: 5000 }, // house = LoRa gateway, reaches km
+  perimeter: { margin_m: 15 }, river: { width_m: 35 }, house: { range_m: 5000 },
   sleep: { radius_m: 40, from: "21:00", to: "06:00" },
   polygon: {}, line: { width_m: 30 }, point: { range_m: 150 },
 };
@@ -24,9 +24,6 @@ const SUN_SVG = `<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12"
   <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g></svg>`;
 const POINT_ICON = { house: HOUSE_SVG, sleep: MOON_SVG };
 
-
-// ---------------- pixel-art cow (toolbar "Icons"): parsed from a hand-drawn grid-paper drawing ----------------
-// K = ink, P = pink (ears, nose), W = white body, . = transparent. 22 x 21 cells, facing right.
 const COW_PIXELS = [
   ".................K....",
   "...........K......K...",
@@ -51,7 +48,7 @@ const COW_PIXELS = [
   "...KKKKKKK.KKKKKK.....",
 ];
 const COW_FILL = { K: "#1b1b24", P: "#f2a7b8", W: "#ffffff" };
-// one <rect> per horizontal run of a colour
+
 const COW_SVG = (() => {
   const runs = { body: "", back: "", front: "" };
   COW_PIXELS.forEach((row, y) => {
@@ -84,8 +81,7 @@ const km = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(2)} k
 const pct = (p) => `${Math.round(p * 100)}%`;
 const label = (c) => c.name || c.collar_id;
 const get = (u) => fetch(u).then((r) => r.json());
-// tell the sim which cow is open: she reports every second while it is (expires 30 s after the last call)
-// close: the cow this dashboard just stopped showing, so her collar drops to its slow rate at once
+
 const setLive = (id, close) => fetch("api/sim", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ live: id, close }) }).catch(() => {});
 let simClock = null, lastPath = 0;
 const send = (method, u, body) => fetch(u, {
@@ -96,29 +92,27 @@ let map, heatLayer, featLayer, editLayer, pathLayer, cowLayer;
 const markers = {};
 let cows = [], selected = null, selectedTs = null;
 
-// ---------------- boot ----------------
 (async function boot() {
   const farm = await get("api/farm");
   $("#farm-name").textContent = farm.name;
-  const r = farm.tiles.radius_m, [lat, lon] = farm.center; // only request tiles that were downloaded
+  const r = farm.tiles.radius_m, [lat, lon] = farm.center;
   const dLat = r / 111320, dLon = r / (111320 * Math.cos(lat * Math.PI / 180));
   map = L.map("map", { minZoom: farm.tiles.min_zoom, maxZoom: 20, zoomControl: false, renderer: L.svg({ padding: 1 }) }).setView(farm.center, 16);
-  L.control.zoom({ position: "bottomleft" }).addTo(map); // top-left edge belongs to the toolbar
-  // same imagery online, underneath: fills the window beyond the downloaded square (offline: local tiles only)
+  L.control.zoom({ position: "bottomleft" }).addTo(map);
+
   if (farm.tiles.source) L.tileLayer(farm.tiles.source, { maxNativeZoom: 19, maxZoom: 20 }).addTo(map);
-  L.tileLayer("tiles/{z}/{x}/{y}.jpg", { // downloaded by server/fetch_tiles.py
+  L.tileLayer("tiles/{z}/{x}/{y}.jpg", {
     minZoom: farm.tiles.min_zoom, maxNativeZoom: farm.tiles.max_zoom, maxZoom: 20,
     attribution: farm.tiles.attribution, bounds: [[lat - dLat, lon - dLon], [lat + dLat, lon + dLon]],
   }).addTo(map);
-  // stacking, bottom -> top: shapes, heatmap, path, cows, edit handles. Cows sit above anything they could be confused with.
+
   for (const [name, z] of [["path", 610], ["pathTop", 620], ["cows", 640], ["edit", 660]]) map.createPane(name).style.zIndex = z;
   featLayer = L.layerGroup().addTo(map);
   heatLayer = L.heatLayer([], { radius: 14, blur: 16, max: 3, maxZoom: 16, minOpacity: 0.1 }).addTo(map);
   pathLayer = L.layerGroup().addTo(map);
   cowLayer = L.layerGroup().addTo(map);
   editLayer = L.layerGroup().addTo(map);
-  // bands are in metres: after a zoom only their stroke width changes (no rebuild, so nothing blinks or jumps)
-  // markers glide between fixes (CSS), but must jump when the zoom changes their pixel positions
+
   map.on("zoomstart", () => map.getContainer().classList.add("no-glide"));
   map.on("zoomend", () => setTimeout(() => map.getContainer().classList.remove("no-glide"), 60));
   map.on("zoomend", () => { heatLayer.setOptions(heatScaled()); declutterLabels(); });
@@ -149,12 +143,11 @@ let cows = [], selected = null, selectedTs = null;
   refresh();
   loadHeat();
   setInterval(() => { if (!selected) refresh(); }, 10000);
-  setInterval(() => { if (selected) refresh(); }, 1000); // live while a cow is open
+  setInterval(() => { if (selected) refresh(); }, 1000);
   setInterval(() => { if (selected) setLive(selected); }, 10000);
   setInterval(loadHeat, 60000);
 })();
 
-// ---------------- clock: time of day + whether it's sleep time ----------------
 function tickClock() {
   get("api/sim").then((s) => { if (s.clock !== simClock) { simClock = s.clock; tickClock(); } }).catch(() => {});
   const now = new Date(), mins = now.getHours() * 60 + now.getMinutes();
@@ -172,19 +165,17 @@ function tickClock() {
     <small>${simClock ? `forced ${simClock} (sim) · ` : ""}${night ? `sleep time (${from}–${to})` : `daytime · sleep at ${from}`}</small></div>`;
 }
 
-// ---------------- cows ----------------
 const isStale = (c) => !c.ts || Date.now() / 1000 - c.ts > STALE_S;
 const cowClass = (c) => ["cow", `s-${c.status || "ok"}`, c.missing && "missing", c.collar_id === selected && "sel",
   selected && c.collar_id !== selected && "dim"]
   .filter(Boolean).join(" ");
-const age = (born) => { // "4 y 3 m" from YYYY-MM-DD
+const age = (born) => {
   if (!born) return null;
   const b = new Date(born), n = new Date();
   let m = (n.getFullYear() - b.getFullYear()) * 12 + n.getMonth() - b.getMonth() - (n.getDate() < b.getDate() ? 1 : 0);
   return m < 0 || isNaN(m) ? null : m < 24 ? `${m} months` : `${Math.floor(m / 12)} y ${m % 12} m`;
 };
-// a missing cow keeps her last position on the map, red, with a permanent MISSING label
-// side label: why she needs looking at (any alert) and, for simulated cows, what the sim says she's doing (debug)
+
 const cowLabel = (c) => {
   const top = (c.alerts || []).find((a) => a.verdict !== "false" && a.verdict !== "known"), intent = intents[c.collar_id];
   if (!top && !intent) return "";
@@ -193,7 +184,7 @@ const cowLabel = (c) => {
 };
 const cowHtml = (c) => (c.missing ? '<span class="miss-label">MISSING</span>' : "") + ($("#t-labels").checked ? cowLabel(c) : "");
 const useSprites = () => $("#t-icons").checked;
-// sprite mode: the pixel cow instead of the dot; it walks while she moves and faces the way she's going
+
 const spriteClass = (c) => {
   const m = markers[c.collar_id] || {};
   return useSprites() ? ` sprite${Date.now() - (m._movedAt || 0) < 12000 ? " walk" : ""}${m._west ? " west" : ""}` : "";
@@ -201,10 +192,10 @@ const spriteClass = (c) => {
 const cowIcon = (c) => useSprites()
   ? L.divIcon({ className: cowClass(c) + spriteClass(c), iconSize: [30, 30], html: COW_SVG + cowHtml(c) })
   : L.divIcon({ className: cowClass(c), iconSize: [20, 20], html: cowHtml(c) });
-let intents = {}; // {collar_id: "going to sleep area"}: only the simulator sends these
+let intents = {};
 
 let lastAlerts = 0, refreshing = false;
-async function refresh() { // one at a time: on a slow server the 1 s ticks must not pile up
+async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try { await refreshNow(); } finally { refreshing = false; }
@@ -219,7 +210,7 @@ async function refreshNow() {
     ? [nAct && `${nAct} need action`, nWatch && `${nWatch} to watch`, cows.length - nAct - nWatch && `${cows.length - nAct - nWatch} OK`].filter(Boolean).join(" · ")
     : `All ${cows.length} cows OK`;
   renderList();
-  if (Date.now() - lastAlerts > 9000) { lastAlerts = Date.now(); loadAlerts(); } // not every second while a cow is open
+  if (Date.now() - lastAlerts > 9000) { lastAlerts = Date.now(); loadAlerts(); }
   if (selected) renderStatus();
   for (const c of cows) {
     if (c.last_lat == null) continue;
@@ -231,7 +222,7 @@ async function refreshNow() {
       m._cls = cowClass(c) + spriteClass(c) + cowHtml(c);
     }
     const was = m.getLatLng();
-    if (was.lat !== c.last_lat || was.lng !== c.last_lon) { // moving: walk, facing her direction
+    if (was.lat !== c.last_lat || was.lng !== c.last_lon) {
       if (map.distance(was, [c.last_lat, c.last_lon]) > 1.5) { m._movedAt = Date.now(); m._west = c.last_lon < was.lng; }
       m.setLatLng([c.last_lat, c.last_lon]);
     }
@@ -241,12 +232,12 @@ async function refreshNow() {
   }
   refreshMarkerClasses();
   const cur = cows.find((c) => c.collar_id === selected);
-  // only redraw her path on a new reading
+
   renderHealth();
   if (cur && cur.ts !== selectedTs && Date.now() - lastPath > 10000) { selectedTs = cur.ts; lastPath = Date.now(); loadPath(true); }
 }
 
-function refreshMarkerClasses() { // only touch the DOM when a marker's look actually changes
+function refreshMarkerClasses() {
   for (const c of cows) {
     const m = markers[c.collar_id], cls = cowClass(c) + spriteClass(c) + cowHtml(c);
     if (m && m._cls !== cls) { m.setIcon(cowIcon(c)); m._cls = cls; }
@@ -254,8 +245,6 @@ function refreshMarkerClasses() { // only touch the DOM when a marker's look act
   declutterLabels();
 }
 
-// side labels never overlap: place them greedily (the selected cow, then act, watch, the rest) and hide any label
-// that would land on one already placed or on another cow's marker
 function declutterLabels() {
   const order = cows.slice().sort((a, b) => (b.collar_id === selected) - (a.collar_id === selected)
     || RANK[a.status || "ok"] - RANK[b.status || "ok"]);
@@ -270,22 +259,22 @@ function declutterLabels() {
     if (!lab) continue;
     lab.style.visibility = "";
     const r = lab.getBoundingClientRect();
-    const important = c.collar_id === selected || (c.status && c.status !== "ok"); // may cover a dot, never a label
+    const important = c.collar_id === selected || (c.status && c.status !== "ok");
     const clash = placed.some((p) => hit(p, r)) || (!important && dots.some(([id, d]) => id !== c.collar_id && hit(d, r)));
     if (clash) lab.style.visibility = "hidden"; else placed.push(r);
   }
 }
 
-const ageColor = (a) => `hsl(${42 - 30 * a}, 100%, ${72 - 22 * a}%)`; // 0 = oldest (pale yellow) .. 1 = now (red)
+const ageColor = (a) => `hsl(${42 - 30 * a}, 100%, ${72 - 22 * a}%)`;
 const RANK = { act: 0, watch: 1, ok: 2 };
-function renderList() { // update rows in place: no rebuild, so clicks never land on a vanishing element
+function renderList() {
   const ul = $("#cows");
-  // animals that need something first: act, then watch, then the rest by name
+
   const sorted = cows.slice().sort((a, b) => RANK[a.status || "ok"] - RANK[b.status || "ok"] || label(a).localeCompare(label(b)));
   sorted.forEach((c, i) => {
     let li = ul.querySelector(`li[data-id="${CSS.escape(c.collar_id)}"]`);
     if (!li) { li = document.createElement("li"); li.dataset.id = c.collar_id; }
-    if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] || null); // moves only when the order changed
+    if (ul.children[i] !== li) ul.insertBefore(li, ul.children[i] || null);
     const st = c.status || "ok", top = (c.alerts || [])[0];
     li.className = [isStale(c) && "stale", c.fix === 0 && "nofix", c.outside && "outside", c.missing && "missing",
       c.collar_id === selected && "sel", `s-${st}`].filter(Boolean).join(" ");
@@ -296,7 +285,6 @@ function renderList() { // update rows in place: no rebuild, so clicks never lan
   });
 }
 
-// ---------------- alerts inbox: every alert gets a verdict (the labels for retuning) ----------------
 let alertsList = [];
 async function loadAlerts() {
   alertsList = await get("api/alerts?days=7");
@@ -315,7 +303,7 @@ async function loadAlerts() {
   if (selected) renderTimeline();
 }
 
-function renderStatus() { // the first thing in her panel: is she OK, and what to do
+function renderStatus() {
   const c = cows.find((x) => x.collar_id === selected);
   if (!c) return;
   const st = c.status || "ok", el = $("#d-status");
@@ -326,11 +314,10 @@ function renderStatus() { // the first thing in her panel: is she OK, and what t
 }
 
 let tlDaily = [], tlLog = [];
-// small-multiple line chart: one row per measure on a shared time axis, hover = crosshair + values
-// rows: [{label, unit, dp, pts: [[ts, v], ...]}]; marks: [{ts, kind: "alert"|"log", color, title}]
+
 function chart(el, { rows, t0, t1, marks = [], tick }) {
   const W = el.clientWidth || 320, RH = 58, PAD = 8, EV = marks.length ? 20 : 0, H = rows.length * RH + EV + 18;
-  const x = (t) => PAD + (t - t0) / (t1 - t0) * (W - PAD - 40); // right 40 px: the scale
+  const x = (t) => PAD + (t - t0) / (t1 - t0) * (W - PAD - 40);
   let s = "";
   rows.forEach((r, k) => {
     const top = k * RH, v = r.pts.map((p) => p[1]);
@@ -358,7 +345,7 @@ function chart(el, { rows, t0, t1, marks = [], tick }) {
   }
   tick.forEach(([t, txt], i) => { s += `<text class="c-ax" x="${x(t)}" y="${H - 4}" text-anchor="${i ? "middle" : "start"}">${txt}</text>`; });
   s += `<line class="c-cross" y1="0" y2="${base + EV}" hidden/>`;
-  if (el._s === s) return; // same picture: keep it (and the hover) instead of redrawing every second
+  if (el._s === s) return;
   el._s = s;
   el.innerHTML = `<svg width="${W}" height="${H}">${s}</svg><div class="c-tip" hidden></div>`;
   const svg = el.firstChild, cross = svg.querySelector(".c-cross"), tip = el.lastChild;
@@ -376,11 +363,11 @@ function chart(el, { rows, t0, t1, marks = [], tick }) {
   };
 }
 
-function renderTimeline() { // her last 30 days: one row per measure, alerts and log entries underneath
-  const now = Math.floor(Date.now() / 60000) * 60, t0 = now - 30 * 86400; // whole minutes: redraw only when it changes
+function renderTimeline() {
+  const now = Math.floor(Date.now() / 60000) * 60, t0 = now - 30 * 86400;
   const dayT = (d) => new Date(d.day + "T12:00").getTime() / 1000;
   const row = (label, key, unit, dp) => ({ label, unit, dp,
-    // today is unfinished (its hours are still adding up), so the lines end at yesterday
+
     pts: tlDaily.filter((d) => d[key] != null && dayT(d) >= t0 && dayT(d) < now - 43200).map((d) => [dayT(d), d[key]]) });
   const marks = alertsList.filter((a) => (a.collar_id === selected || a.collar_id == null) && a.opened >= t0)
     .map((a) => ({ ts: a.opened, kind: "alert", color: a.severity === "act" ? "#d32f2f" : "#e08a00",
@@ -394,9 +381,9 @@ function renderTimeline() { // her last 30 days: one row per measure, alerts and
     row("Collar temp.", "temp_avg", "°C", 1)] });
 }
 
-async function renderTemp() { // collar temperature, last 24 h
+async function renderTemp() {
   const id = selected, now = Date.now() / 1000;
-  // the server averages into 10-min buckets (1 s live readings would be noise, and a lot of bytes)
+
   const pts = (await get(`api/cows/${encodeURIComponent(id)}/track?hours=24&bucket=600`)).filter((r) => r.temp_c != null);
   if (id !== selected) return;
   const series = pts.map((r) => [r.ts, r.temp_c]);
@@ -405,8 +392,7 @@ async function renderTemp() { // collar temperature, last 24 h
   chart($("#temp-chart"), { t0: now - 86400, t1: now, tick, rows: [{ label: "Collar temperature", unit: "°C", dp: 1, pts: series }] });
 }
 
-// ---------------- health card (bottom-right of the map): the herd overview (a selected cow's numbers are in the bottom bar) ----------------
-let daily = []; // selected cow's last 14 days, oldest first (bottom bar)
+let daily = [];
 const fmtM = (v, unit) => v == null ? "–" : `${unit === "°C" && v > 0 ? "+" : ""}${v.toFixed(1)} ${unit}`;
 const rowClass = (m) => m.flag ? "bad" : m.z != null && Math.abs(m.z) > 2 ? "watch" : "";
 const status = (c) => c.unusual ? ["bad", "Unusual"] : c.health && c.health.reasons ? ["ok", "Normal"] : ["learn", "Learning"];
@@ -417,7 +403,7 @@ function renderHealth() {
   const c = selected && cows.find((x) => x.collar_id === selected);
   const min = '<button class="h-min" title="Collapse / expand">–</button>';
   el.hidden = !!c;
-  if (c) return renderDaily(); // her numbers vs her usual live in the bottom bar
+  if (c) return renderDaily();
   let html;
   {
     const odd = cows.filter((x) => x.status && x.status !== "ok"), learning = cows.filter((x) => status(x)[0] === "learn").length;
@@ -439,7 +425,6 @@ function renderHealth() {
   if (el._html !== html) { el.innerHTML = html; el._html = html; }
 }
 
-// ---------------- health log (manual: milk, vet visits, treatments, heat...) ----------------
 async function loadLog() {
   const id = selected;
   const rows = await get(`api/cows/${encodeURIComponent(id)}/health?days=60`);
@@ -464,7 +449,6 @@ async function loadDaily() {
   renderDaily();
 }
 
-// bottom bar columns: label, cell text, number for the trend chart, health metric (usual + red/amber flag)
 const hrs = (v) => v == null ? "–" : `${v} h`;
 const DAY_COLS = [
   ["Distance", (d) => km(d.dist_m), (d) => d.dist_m / 1000, "dist_km"],
@@ -477,10 +461,8 @@ const DAY_COLS = [
   ["Temp °C", (d) => d.temp_avg ?? "–", (d) => d.temp_avg, "temp"],
   ["Milk", (d) => d.milk_kg == null ? "–" : `${d.milk_kg} kg`, (d) => d.milk_kg, "milk"],
 ];
-const SAME_UNIT = new Set(["dist_km", "rest", "graze", "walk", "sleep_area", "milk"]); // temp "usual" is vs the herd: no line
-// the days before today as a line, her usual as a dashed line, the last 24 h as the end dot (red/amber if unusual).
-// Drawn in a 100-wide box stretched to the cell (preserveAspectRatio none); strokes don't scale, and the dots are
-// zero-length round-capped lines, so they stay round however the cell stretches.
+const SAME_UNIT = new Set(["dist_km", "rest", "graze", "walk", "sleep_area", "milk"]);
+
 const TREND_H = 20;
 function trend(vals, usual, now, cls, col) {
   const pts = vals.map((v, i) => [i, v]).filter((p) => p[1] != null);
@@ -496,7 +478,7 @@ function trend(vals, usual, now, cls, col) {
     + (now != null ? dot(n, now, "t-now") : "") + `<line class="t-cross" x1="0" x2="0" y1="0" y2="${TREND_H}" hidden/>`
     + `</svg>`;
 }
-let trendTips = []; // per column: [{at: 0..1 position, day, text}] for the hover
+let trendTips = [];
 
 function renderDaily() {
   const c = selected && cows.find((x) => x.collar_id === selected);
@@ -521,7 +503,7 @@ function renderDaily() {
     <tbody>${past.slice().reverse().map((d) => `<tr><th>${day(d)}</th>${DAY_COLS.map(([, f]) => `<td>${f(d) ?? "–"}</td>`).join("")}</tr>`).join("")}</tbody>`;
   const t = $("#daily");
   if (t._html !== html) { t.innerHTML = html; t._html = html; }
-  document.body.style.setProperty("--daily-h", $("#daily-bar").offsetHeight + "px"); // lift zoom/attribution above it
+  document.body.style.setProperty("--daily-h", $("#daily-bar").offsetHeight + "px");
 }
 
 async function select(id) {
@@ -536,29 +518,27 @@ async function select(id) {
   daily = []; tlDaily = []; tlLog = [];
   renderStatus();
   document.body.classList.add("detail-open");
-  $("#t-heat-sel").checked = true; // per-cow heatmap: where has SHE been
+  $("#t-heat-sel").checked = true;
   renderList();
   refreshMarkerClasses();
   renderHealth();
   P = null;
-  loadPath().then(loadHeat); // her heatmap follows her path window
+  loadPath().then(loadHeat);
   renderTemp();
   loadLog();
   loadDaily();
 }
 
-// ---------------- path: one smooth, continuous line + numbered stops + time scrubber ----------------
 const STAY_COLOR = (s) => (!s.down ? "#e9e9e9" : s.down.p_rest >= 0.5 ? "#2f6bff" : "#ffa31a");
 const stayWhat = (s) => !s.down ? "Standing / grazing in place"
   : `Cow down · resting ${pct(s.down.p_rest)} · eating ${pct(s.down.p_eating)}`;
 const bearing = (a, b) => Math.atan2((b[1] - a[1]) * Math.cos(a[0] * Math.PI / 180), b[0] - a[0]) * 180 / Math.PI;
 const ARROW = (deg, color) => `<svg width="14" height="14" viewBox="-7 -7 14 14" style="transform:rotate(${deg}deg)">
   <path d="M0 -6 5 5 0 2 -5 5z" fill="${color}" stroke="#000" stroke-width=".8"/></svg>`;
-let P = null; // { path, segs, t0, t1, stopNo: Map(segIndex -> n) }
-const ll = (p) => [p[0], p[1]]; // path vertices are [lat, lon, ts, gap]; Leaflet wants [lat, lon]
+let P = null;
+const ll = (p) => [p[0], p[1]];
 let pathRenderer, ghost, hoverTip, highlight;
 
-// centripetal Catmull-Rom through the vertices -> soft, animal-like curves that still pass through every fix
 function spline(pts, steps = 6) {
   if (pts.length < 3) return pts.slice();
   const out = [pts[0]];
@@ -573,7 +553,7 @@ function spline(pts, steps = 6) {
   return out;
 }
 
-function positionAt(t) { // interpolate along the path (by time)
+function positionAt(t) {
   const path = P.path;
   if (t <= path[0][2]) return path[0];
   for (let i = 1; i < path.length; i++) {
@@ -587,11 +567,11 @@ function positionAt(t) { // interpolate along the path (by time)
 
 async function loadPath(keepScrub = false) {
   const id = selected;
-  // keep the scrubber where the user left it (unless it was at "now", then follow now)
+
   const prev = keepScrub && P ? Number($("#scrub").value) : null;
   const wasAtEnd = !P || prev >= P.t1 - 30;
   if (!id) return;
-  // "since bed": from her latest arrival at a sleeping point (max 36 h), so the path starts fresh every night
+
   const v = $("#path-hours").value, bed = v === "bed", hours = bed ? 36 : Number(v);
   const tl = await get(`api/cows/${encodeURIComponent(id)}/timeline?hours=${hours}${bed ? "&since=sleep" : ""}`);
   if (id !== selected) return;
@@ -600,7 +580,7 @@ async function loadPath(keepScrub = false) {
   const now = Date.now() / 1000;
   const oldT0 = P && P.t0;
   P = { path: tl.path, segs: tl.segments, t0: Math.min(tl.t0 ?? now - hours * 3600, now - 600), t1: now, stopNo: new Map(), since: tl.t0 ?? now - hours * 3600 };
-  if (oldT0 && Math.abs(oldT0 - P.t0) > 60) loadHeat(); // path was wiped (she settled for the night): heatmap too
+  if (oldT0 && Math.abs(oldT0 - P.t0) > 60) loadHeat();
   $("#scrub").min = P.t0; $("#scrub").max = P.t1; $("#scrub").value = P.t1;
   if (P.path.length) drawPath();
   renderItinerary(bed ? "since she arrived at the sleeping area" : `in the last ${hours} h`);
@@ -610,25 +590,25 @@ async function loadPath(keepScrub = false) {
 function drawPath() {
   const { path, segs, t0, t1 } = P;
   const age = (ts) => Math.max(0, Math.min(1, (ts - t0) / (t1 - t0)));
-  // split into continuous runs at data gaps; draw each run as a smooth spline, coloured by time
+
   let run = [path[0]];
   const runs = [];
   for (let i = 1; i < path.length; i++) {
-    if (path[i][3]) { runs.push(run); run = []; // gap: dashed straight "no data" connector
+    if (path[i][3]) { runs.push(run); run = [];
       L.polyline([ll(path[i - 1]), ll(path[i])], { renderer: pathRenderer, color: "#bbb", weight: 2, dashArray: "4 6", interactive: false }).addTo(pathLayer);
     }
     if (!run.length || run[run.length - 1][0] !== path[i][0] || run[run.length - 1][1] !== path[i][1]) run.push(path[i]);
-    else run[run.length - 1] = path[i]; // same spot (a stay): keep the later time
+    else run[run.length - 1] = path[i];
   }
   runs.push(run);
-  // the dark edge first, as one continuous line per run (no overlap seams), then the coloured legs on top
+
   const legs = [];
   for (const r of runs) {
     if (r.length < 2) continue;
     const all = [];
-    for (let i = 0; i < r.length - 1; i++) { // one curved piece per leg so the colour follows time
+    for (let i = 0; i < r.length - 1; i++) {
       const piece = spline(r.slice(Math.max(0, i - 1), i + 3).map(ll), 8);
-      const off = i === 0 ? 0 : 8; // spline(pts) starts at pts[0]; skip the lead-in leg
+      const off = i === 0 ? 0 : 8;
       const leg = piece.slice(off, off + 9);
       all.push(...(i ? leg.slice(1) : leg));
       legs.push([leg, age(r[i + 1][2])]);
@@ -637,7 +617,7 @@ function drawPath() {
   }
   for (const [leg, a] of legs)
     L.polyline(leg, { renderer: pathRenderer, color: ageColor(a), weight: 9 + 2 * a, opacity: 1, interactive: false }).addTo(pathLayer);
-  // direction arrows every ~60 m of walking
+
   let acc = 0;
   for (let i = 1; i < path.length; i++) {
     if (path[i][3]) continue;
@@ -650,22 +630,22 @@ function drawPath() {
         icon: L.divIcon({ className: "arrow", html: ARROW(bearing(p, q), ageColor(age(q[2]))), iconSize: [16, 16] }) }).addTo(pathLayer);
     }
   }
-  // hour labels along the path
+
   for (let h = Math.ceil(t0 / 3600) * 3600; h < t1; h += 3600) {
     if (h < path[0][2] || h > path[path.length - 1][2]) continue;
     const pos = positionAt(h);
-    if (segs.some((s) => s.type === "stay" && map.distance([s.lat, s.lon], ll(pos)) < 25)) continue; // the stop says it
+    if (segs.some((s) => s.type === "stay" && map.distance([s.lat, s.lon], ll(pos)) < 25)) continue;
     L.marker([pos[0], pos[1]], { pane: "pathTop", interactive: false,
       icon: L.divIcon({ className: "tick", html: `<span>${hm(h)}</span>`, iconSize: [0, 0] }) }).addTo(pathLayer);
   }
-  // start flag + numbered stops
+
   L.marker([path[0][0], path[0][1]], { pane: "pathTop", interactive: false,
     icon: L.divIcon({ className: "start-flag", html: `<span>start ${hm(path[0][2])}</span>`, iconSize: [10, 10] }) }).addTo(pathLayer);
   let n = 0;
   segs.forEach((s, k) => {
     if (s.type !== "stay") return;
     P.stopNo.set(k, ++n);
-    const size = Math.round(18 + Math.min(16, Math.sqrt(s.duration_s / 60) * 2)); // bigger = longer stop
+    const size = Math.round(18 + Math.min(16, Math.sqrt(s.duration_s / 60) * 2));
     s.marker = L.marker([s.lat, s.lon], { pane: "pathTop",
       icon: L.divIcon({ className: "stop", iconSize: [size, size],
         html: `<span style="background:${STAY_COLOR(s)};opacity:${(0.6 + 0.4 * age(s.end)).toFixed(2)}">${n}</span>` }) })
@@ -674,7 +654,7 @@ function drawPath() {
       .on("click", () => scrubTo(s.start))
       .addTo(pathLayer);
   });
-  // hover anywhere on the line: what time was she here?
+
   L.polyline(path.map((p) => [p[0], p[1]]), { renderer: pathRenderer, weight: 18, opacity: 0 })
     .on("mousemove", (e) => {
       let best = 0, bd = Infinity;
@@ -725,7 +705,6 @@ function focusSeg(k) {
   scrubTo(s.start);
 }
 
-// time scrubber: where was she at time t? (+ highlights what she was doing in the itinerary)
 function scrubTo(t, show = true) {
   if (!P || !P.path.length) { $("#scrub-time").textContent = ""; return; }
   t = Math.max(P.t0, Math.min(P.t1, t));
@@ -744,36 +723,30 @@ function scrubTo(t, show = true) {
   if (row) row.scrollIntoView({ block: "nearest" });
 }
 
-// ---------------- heatmap (where cows / the selected cow actually spend time) ----------------
 async function loadHeat() {
   if (!$("#t-heat").checked) return heatLayer.setLatLngs([]);
-  // one cow: same time window as her path, so heat and path always describe the same hours
+
   const own = $("#t-heat-sel").checked && selected;
   $("#t-heat-hours").disabled = !!own;
   $("#t-heat-hours").title = own ? "Following the cow's path window (set it in her panel)" : "Heatmap period";
-  // one cow: from exactly where her path starts (wiped when she settles at the sleeping area, like the path)
+
   let u = own ? `api/heatmap?since=${Math.floor(P ? P.since : Date.now() / 1000 - 86400)}&cell=10`
     : `api/heatmap?hours=${$("#t-heat-hours").value}&cell=10`;
   if (own) u += `&collar_id=${encodeURIComponent(selected)}`;
   const cells = await get(u);
-  // one cow over a few hours is far sparser than the herd; wider spots so they show around the stop markers
+
   heatBase = own ? { max: 0.9, radius_m: 45 } : { max: 3, radius_m: 26 };
   heatLayer.setOptions(heatScaled());
   heatLayer.setLatLngs(cells);
 }
-// The heatmap is drawn in screen pixels. To keep its colours the same at every zoom, each spot covers a fixed
-// radius in METRES (converted to pixels for the current zoom), and Leaflet.heat's own zoom re-weighting is switched
-// off (maxZoom = the current zoom). Then a colour means the same time-per-area whatever the zoom.
-// ponytail: spots are clamped to 4-60 px, so colours drift slightly when zoomed very far out or right in.
+
 let heatBase = { max: 3, radius_m: 26 };
 const heatScaled = () => {
-  // capped at 60 px: Leaflet.heat builds each spot with a canvas blur that breaks into quarter-circles when huge
-  // (zoomed right in); past the cap the spots stop growing, which only matters at zoom 18+
+
   const r = Math.min(60, Math.max(4, metresToPx(heatBase.radius_m)));
   return { max: heatBase.max, radius: r, blur: r * 1.1, maxZoom: map.getZoom() };
 };
 
-// ---------------- boundaries: perimeters, rivers, house (editable) ----------------
 let features = [], editing = false, drawing = null;
 
 async function loadFeatures() {
@@ -781,12 +754,12 @@ async function loadFeatures() {
   drawFeatures();
 }
 
-const metresToPx = (m) => { // at the current zoom and map latitude
+const metresToPx = (m) => {
   const mpp = 40075016.686 * Math.cos(map.getCenter().lat * Math.PI / 180) / 2 ** (map.getZoom() + 8);
   return Math.max(2, m / mpp);
 };
 
-function shapeFor(f) { // shapes only take the mouse in edit mode, so they never steal clicks from cows
+function shapeFor(f) {
   const style = { ...(KIND_STYLE[f.kind] || KIND_STYLE.default), interactive: editing };
   const g = L.layerGroup();
   const tip = (l) => (editing ? l.bindTooltip(`${esc(f.name || f.kind)} (${esc(f.kind)})`, { sticky: true }) : l);
@@ -794,7 +767,7 @@ function shapeFor(f) { // shapes only take the mouse in edit mode, so they never
     if (f.props.range_m && $("#t-signal").checked) {
       L.circle(f.coords[0], { ...style, radius: f.props.range_m, interactive: false }).addTo(g);
     }
-    if (f.kind === "sleep") { // the sleeping area itself (not a signal thing, always shown)
+    if (f.kind === "sleep") {
       L.circle(f.coords[0], { ...style, radius: f.props.radius_m || 40, interactive: false }).addTo(g);
     }
     L.marker(f.coords[0], { interactive: editing,
@@ -803,13 +776,13 @@ function shapeFor(f) { // shapes only take the mouse in edit mode, so they never
         : `${esc(f.name || f.kind)}${f.props.range_m ? ` · LoRa range ~${km(f.props.range_m)}` : ""}`)
       .addTo(g);
   } else if (f.geom === "line") {
-    if (f.props.width_m) { // river boundaries: a wide band in real metres under the centre line
+    if (f.props.width_m) {
       Object.assign(L.polyline(f.coords, { color: style.color, opacity: 0.25, weight: metresToPx(f.props.width_m),
         lineCap: "round", lineJoin: "round", interactive: false }), { _m: f.props.width_m }).addTo(g);
     }
     tip(L.polyline(f.coords, style)).addTo(g);
   } else {
-    if (f.props.margin_m) { // GNSS error margin: a band of margin_m on both sides of the fence line
+    if (f.props.margin_m) {
       Object.assign(L.polyline([...f.coords, f.coords[0]], { color: style.color, opacity: 0.22,
         weight: metresToPx(2 * f.props.margin_m), lineJoin: "round", interactive: false }), { _m: 2 * f.props.margin_m }).addTo(g);
     }
@@ -849,7 +822,7 @@ function addHandles(f) {
       .addTo(editLayer);
   });
   if (f.geom === "point") return;
-  // midpoints: click or drag to insert a node between neighbours
+
   const segs = f.geom === "polygon" ? n : n - 1;
   for (let i = 0; i < segs; i++) {
     const a = f.coords[i], b = f.coords[(i + 1) % n];
@@ -858,7 +831,7 @@ function addHandles(f) {
       .on("dragend", (e) => { const ll = e.target.getLatLng(); f.coords.splice(i + 1, 0, [ll.lat, ll.lng]); saveFeature(f); })
       .addTo(editLayer);
   }
-  // lines: "+" handles past both ends to extend the line (rivers keep going)
+
   if (f.geom === "line") {
     for (const [end, prev, at] of [[f.coords[n - 1], f.coords[n - 2], n], [f.coords[0], f.coords[1], 0]]) {
       const ext = [end[0] + (end[0] - prev[0]) * 0.35, end[1] + (end[1] - prev[1]) * 0.35];
@@ -871,7 +844,7 @@ function addHandles(f) {
   }
 }
 
-function liveRedraw() { // while dragging: redraw shapes only, keep the handles
+function liveRedraw() {
   featLayer.clearLayers();
   for (const g of features) shapeFor(g).addTo(featLayer);
 }
@@ -882,7 +855,7 @@ async function saveFeature(f) {
     else f.id = (await send("POST", "api/features", f)).id;
   } catch (err) { alert(`Could not save: ${err.message}`); }
   await loadFeatures();
-  refresh(); // perimeters changed -> "outside" flags may change
+  refresh();
 }
 
 function featurePopup(f, latlng) {
@@ -915,7 +888,6 @@ function featurePopup(f, latlng) {
   });
 }
 
-// drawing a new shape: click to add nodes, Finish (or double-click) to save, Esc to cancel
 function startDrawing(kind, geom) {
   stopDrawing();
   drawing = { kind, geom, name: null, props: propsFor(kind, geom), coords: [],
@@ -944,10 +916,9 @@ async function finishDrawing() {
   await saveFeature({ kind: d.kind, geom: d.geom, name: null, props: d.props, coords: d.coords });
 }
 
-// ---------------- toolbar / events ----------------
 function bindToolbar() {
   $("#t-cows").onchange = (e) => (e.target.checked ? cowLayer.addTo(map) : cowLayer.remove());
-  $("#tb-toggle").onclick = () => { // the toolbar sits folded behind one button until needed
+  $("#tb-toggle").onclick = () => {
     const open = $("#toolbar").classList.toggle("collapsed") === false;
     $("#tb-toggle").setAttribute("aria-expanded", open);
   };
@@ -967,7 +938,7 @@ function bindToolbar() {
   map.on("click", (e) => {
     if (!drawing) return;
     const last = drawing.coords[drawing.coords.length - 1];
-    if (last && map.distance(last, e.latlng) < 1) return; // double-click sends two clicks
+    if (last && map.distance(last, e.latlng) < 1) return;
     drawing.coords.push([e.latlng.lat, e.latlng.lng]);
     if (drawing.geom === "point") return finishDrawing();
     drawing.preview.setLatLngs(drawing.geom === "polygon" ? [...drawing.coords, drawing.coords[0]] : drawing.coords);
@@ -985,7 +956,7 @@ function bindToolbar() {
     const b = e.target.closest("[data-alert]");
     if (b) {
       const a = alertsList.find((x) => String(x.id) === b.dataset.alert);
-      const verdict = a && a.verdict === b.dataset.v ? null : b.dataset.v; // click again to undo
+      const verdict = a && a.verdict === b.dataset.v ? null : b.dataset.v;
       const note = verdict && verdict !== "real" ? prompt("Note (optional): why?") : null;
       await send("PUT", `api/alerts/${b.dataset.alert}`, { verdict, note: note || null });
       return refresh();
@@ -1008,7 +979,7 @@ function bindToolbar() {
   $("#itin").addEventListener("mouseleave", () => highlightSeg(-1));
   $("#scrub").oninput = () => scrubTo(Number($("#scrub").value));
   $("#path-hours").onchange = () => loadPath().then(loadHeat);
-  // bottom-bar trend charts: hover = vertical cursor + that day's value
+
   const tTip = document.createElement("div");
   tTip.className = "c-tip t-tip"; tTip.hidden = true; document.body.appendChild(tTip);
   $("#daily").addEventListener("mousemove", (e) => {
@@ -1045,7 +1016,7 @@ function bindToolbar() {
   $("#hlog").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target.elements, day = f.date.valueAsDate, today = new Date().toDateString();
-    // a past date is logged at noon that day; today = now
+
     const ts = !day || new Date(day.getTime() + day.getTimezoneOffset() * 60000).toDateString() === today
       ? Math.floor(Date.now() / 1000)
       : Math.floor(new Date(f.date.value + "T12:00").getTime() / 1000);

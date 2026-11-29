@@ -1,8 +1,4 @@
-"""Download map tiles around the farm in farm.json into static/tiles/{z}/{x}/{y}.jpg.
 
-Run once (re-runs skip tiles already on disk):  python3 server/fetch_tiles.py [--farm server/farm.json]
-Change the farm = edit farm.json (center / radius / zooms) and run again.
-"""
 import argparse
 import json
 import math
@@ -40,7 +36,7 @@ def fetch(src, z, x, y):
                 data = r.read()
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            time.sleep(0.05)  # be polite to the tile server
+            time.sleep(0.05)
             return "ok"
         except OSError:
             time.sleep(1 + attempt)

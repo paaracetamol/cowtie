@@ -1,15 +1,4 @@
-"""Generate past days for every cow the server knows, ending where her real data starts (no overlap).
 
-Run: python3 sim/prefill.py [--days 7] [--server http://127.0.0.1:8000]
-
-Each cow lives her days in the perimeter where her data starts, and in the last hour walks to her first real
-position, so her path joins up. Her temperature offset from the herd is taken from her real data, so her past
-matches the cow you see now. Readings carry the accelerometer counters, and dairy breeds get a daily milk
-entry in the health log (simulated: the farmer would type it). A few cows get a story to look at:
-  STORIES: cow number -> (kind, first day ago, last day ago). "sick" = lethargic, fever, less milk;
-  "heat" = restless (oestrus: walks a lot more for a day).
-Running it again adds days before the earliest data again; milk is only added for cows with no milk logged yet.
-"""
 import argparse
 import json
 import math
@@ -20,7 +9,7 @@ import urllib.request
 import sim
 
 STORIES = {4: ("sick", 4, 3), 9: ("heat", 2, 2), 6: ("sick", 1, 1)}
-MILK_KG = {"Holstein": 30, "Brown Swiss": 25, "Jersey": 21}  # rough daily yields; beef breeds aren't milked
+MILK_KG = {"Holstein": 30, "Brown Swiss": 25, "Jersey": 21}
 STEP = 300
 
 
@@ -36,8 +25,6 @@ def post(server, path, body):
 
 
 def calibrate(tracks):
-    """{cid: track rows} -> {cid: temperature offset from the herd in °C}, from the data the server has.
-    Compared with the herd hour by hour, so gaps and time of day cancel out."""
     hourly = {}
     for cid, rows in tracks.items():
         for r in rows:
@@ -62,7 +49,7 @@ def main():
     a = ap.parse_args()
     herd = sim.Herd(argparse.Namespace(server=a.server, seed=a.seed, center=None, radius=300, spots=3, alt=5,
                                        alt_noise=0.25, cows=0, wifi=False, interval=300))
-    cows = [c for c in get(a.server, "/api/cows") if c["collar_id"].startswith("SIM-")]  # never invent a real collar's past
+    cows = [c for c in get(a.server, "/api/cows") if c["collar_id"].startswith("SIM-")]
     tracks = {c["collar_id"]: get(a.server, f"/api/cows/{c['collar_id']}/track?hours={24 * 365}") for c in cows}
     cal = calibrate(tracks)
     for known in cows:
@@ -83,10 +70,10 @@ def main():
         restless = cow.restless
         for i in range(steps):
             t = start + i * STEP
-            ago = int((end - t) // 86400)  # whole days before her real data
+            ago = int((end - t) // 86400)
             cow.sick = bool(story and story[0] == "sick" and story[2] <= ago <= story[1])
             cow.restless = restless * (4 if story and story[0] == "heat" and story[2] <= ago <= story[1] else 1)
-            if first and end - t <= 3600:  # last hour: walk to where her real data starts
+            if first and end - t <= 3600:
                 cow.target, cow.state, cow.state_left = (x0, y0), "walking", 3600
                 cow.speed = 0.8 * cow.pace
             cow.step(STEP, t)
@@ -95,7 +82,6 @@ def main():
                 sim.flush(a.server, cow)
         sim.flush(a.server, cow)
         gap = math.hypot(cow.x - x0, cow.y - y0) if first else 0
-        # milk: one entry per evening, for dairy breeds with nothing logged yet
         kg = MILK_KG.get(known.get("breed"))
         if kg and not any(e["kind"] == "milk" for e in get(a.server, f"/api/cows/{cid}/health?days=3650")):
             day = start

@@ -1,8 +1,4 @@
-"""Score the server's GNSS 'cow down' detector against the simulator's ground truth.
 
-Run: python3 sim/eval_down.py   -> precision/recall per GNSS altitude-noise level.
-Re-run after changing COLLAR_DROP_M / STILL_M / REST_MIDPOINT_MIN in server/server.py.
-"""
 import random
 import sys
 import time
@@ -10,8 +6,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "sim"), str(ROOT / "server")]
-from server import down_episodes  # noqa: E402
-from sim import Cow  # noqa: E402
+from server import down_episodes
+from sim import Cow
 
 
 def run(noise, seed, days=3, step=300):

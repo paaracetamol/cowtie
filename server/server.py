@@ -1,7 +1,4 @@
-"""CowTie PoC server: collar ingest API + dashboard. Stdlib only.
 
-Run:  python3 server/server.py [--host 0.0.0.0] [--port 8000] [--db cowtie.db]
-"""
 import argparse
 import json
 import math
@@ -69,8 +66,8 @@ CREATE TABLE IF NOT EXISTS feature (
 );
 """
 PROFILE_FIELDS = ("name", "breed", "birth_date", "notes")
-ACTIVITY = ("rest_s", "graze_s", "walk_s")  # collar classifier output, see model/train_activity.py
-# health log, entered by hand. milk = kg (same-day entries add up, so log each milking or the day total)
+ACTIVITY = ("rest_s", "graze_s", "walk_s")
+
 HEALTH_KINDS = ("milk", "vet", "treatment", "heat", "calving", "lame", "note")
 NEED_POINTS = {"polygon": 3, "line": 2, "point": 1}
 
@@ -81,8 +78,6 @@ FARM_FILE = Path(__file__).parent / "farm.json"
 class BadRequest(Exception):
     pass
 
-
-# ---------- validation ----------
 
 def _num(d, key, lo, hi, required=False, cast=float):
     v = d.get(key)
@@ -155,8 +150,6 @@ def parse_feature(d):
     return {"kind": kind, "geom": geom, "name": name, "coords": pts, "props": props}
 
 
-# ---------- geo ----------
-
 def haversine_m(lat1, lon1, lat2, lon2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = (math.sin((p2 - p1) / 2) ** 2
@@ -165,7 +158,6 @@ def haversine_m(lat1, lon1, lat2, lon2):
 
 
 def track_distance_m(points, max_speed=2.0, max_hdop=5.0):
-    """points: [(ts, lat, lon, hdop)] sorted by ts. Drops poor fixes and GPS jumps."""
     total, prev = 0.0, None
     for ts, lat, lon, hdop in points:
         if lat is None or (hdop is not None and hdop > max_hdop):
@@ -173,21 +165,16 @@ def track_distance_m(points, max_speed=2.0, max_hdop=5.0):
         if prev:
             d = haversine_m(prev[1], prev[2], lat, lon)
             dt = max(ts - prev[0], 1)
-            if d / dt > max_speed:  # ponytail: naive jump filter; Kalman if tracks look noisy
+            if d / dt > max_speed:
                 continue
             total += d
         prev = (ts, lat, lon)
     return total
 
 
-# ---------- "cow down" detection (GNSS only) ----------
-# A cow lying down = collar stops moving AND drops ~0.8 m (neck height standing ~1.4 m, lying ~0.6 m).
-# Stillness is the main signal (GNSS fencing products classify lying from >=2 still fixes);
-# the altitude drop only raises or lowers confidence. Cheap GNSS vertical error is metres, so this is a
-# GUESS. The accelerometer (ARCHITECTURE.md) replaces it later.
-COLLAR_DROP_M = 0.8      # expected altitude drop when lying
-STILL_M = 12.0           # max movement between fixes to count as "still" (+ hdop noise)
-REST_MIDPOINT_MIN = 30   # ponytail: guessed; short down = more likely eating/ruminating, long = rest. Tune with labels.
+COLLAR_DROP_M = 0.8
+STILL_M = 12.0
+REST_MIDPOINT_MIN = 30
 
 
 def _sigmoid(x):
@@ -195,14 +182,13 @@ def _sigmoid(x):
 
 
 def down_episodes(rows):
-    """rows: readings (ts, fix, lat, lon, alt, hdop) sorted by ts -> list of 'cow down' episodes."""
     fx = [r for r in rows if r["fix"] and r["lat"] is not None and (r["hdop"] is None or r["hdop"] <= 5)]
     if len(fx) < 3:
         return []
     gaps = sorted(b["ts"] - a["ts"] for a, b in zip(fx, fx[1:]))
     step = max(gaps[len(gaps) // 2], 1)
     alts = sorted(r["alt"] for r in fx if r["alt"] is not None)
-    standing = alts[int(len(alts) * 0.75)] if len(alts) >= 5 else None  # cows are up most of the day
+    standing = alts[int(len(alts) * 0.75)] if len(alts) >= 5 else None
 
     scored = []
     for i, r in enumerate(fx):
@@ -224,7 +210,6 @@ def down_episodes(rows):
             continue
         if cur:
             dur = cur[-1][0]["ts"] - cur[0][0]["ts"] + step
-            # the collar's accelerometer says what she did while down; bout length is only the fallback
             rest = sum(x[0].get("rest_s") or 0 for x in cur[1:])
             graze = sum(x[0].get("graze_s") or 0 for x in cur[1:])
             p_rest = rest / (rest + graze) if rest + graze > 0 else _sigmoid((dur / 60 - REST_MIDPOINT_MIN) / 8)
@@ -235,7 +220,6 @@ def down_episodes(rows):
                 "lat": round(sum(x[0]["lat"] for x in cur) / len(cur), 7),
                 "lon": round(sum(x[0]["lon"] for x in cur) / len(cur), 7),
                 "readings": len(cur),
-                # more still fixes in a row = more believable; a single 5-min fix is at most 50% sure
                 "confidence": round(sum(x[2] for x in cur) / len(cur) * (1 - 0.5 ** len(cur)), 2),
                 "alt_drop_m": round(sum(drops) / len(drops), 2) if drops else None,
                 "p_rest": round(p_rest, 2), "p_eating": round(1 - p_rest, 2),
@@ -245,21 +229,15 @@ def down_episodes(rows):
     return eps
 
 
-# ---------- health: each cow against her own normal ----------
-# One profile per cow per day (day_metrics): accelerometer hours, GPS hours at the sleeping area and distance, collar
-# temperature relative to the herd, and milk entered by hand. The last 24 h is compared with her previous days:
-# robust z = (x - median) / (1.4826 * MAD), flagged past Z_ALERT. A cow with too little history of her own is compared
-# with the rest of the herd, so a new cow isn't blind.
 BASELINE_DAYS = 21
 MIN_OWN_DAYS = 7
-MIN_COVERAGE = 0.5   # a day needs data for half of it, so a quiet collar doesn't look like a lazy cow
-DIST_STEP_S = 300    # distance is measured on fixes at least this far apart (the real collar's interval)
-# ponytail: Z_ALERT and the floors are tuned on the simulator only (sim/eval_unusual.py: 0.2% false alarms per
-# cow-day, 20/20 one-day sicknesses caught). Retune on a real herd,
-# using the farmer's "real / false" marks on alerts.
+MIN_COVERAGE = 0.5
+DIST_STEP_S = 300
+
+
 Z_ALERT = 3.5
-# key, label, unit, floor on the spread (the smallest day-to-day change that can count as unusual), raises the flag?
-# Time at the sleeping area is shown but doesn't flag: a night out already has its own alert (out_at_night).
+
+
 METRICS = (
     ("rest", "Resting", "h", 1.0, True),
     ("graze", "Grazing", "h", 1.0, True),
@@ -268,36 +246,23 @@ METRICS = (
     ("dist_km", "Distance", "km", 0.6, True),
     ("temp", "Temp. vs herd", "°C", 0.4, True),
     ("milk", "Milk", "kg", 2.0, True),
-    # pattern inputs, shown but judged by health_alerts(): busiest 6 h of walking (heat), how far from the herd she gets
     ("walk_peak", "Walking, busiest 6 h", "h", 0.3, False),
     ("herd_m", "Away from herd (p90)", "m", 30, False),
-    # circadian model (rhythm()): how well her day follows her own hour-by-hour activity profile (1 = exactly)
-    ("rhythm", "Daily rhythm", "r", 0.08, False),  # shown, not judged: see README "Circadian model"
+    ("rhythm", "Daily rhythm", "r", 0.08, False),
 )
-# Circadian behaviour model. Healthy cattle keep a steady 24 h rhythm (graze at dawn and dusk, rest at night); it
-# flattens 1-2 days before a farmer sees disease (Veissier et al. 1989; Wagner et al. 2020, 2021). Her expected
-# activity at each clock hour is the median of her past days at that hour. "rhythm" is the correlation between
-# today's 24 hourly values and that profile, judged like any other metric (against her own past rhythm scores).
-RHYTHM_MIN_S = 1200   # an hour needs this much accelerometer time to count
-RHYTHM_MIN_HOURS = 18  # ... and a day this many such hours to get a rhythm score
-# Sickness index + CUSUM (early illness). The daily check above catches one clearly bad day. Illness usually builds
-# up: each day she rests a little more, grazes, walks and milks a little less and runs a little warmer, and no
-# single metric crosses Z_ALERT for days. Sick animals change all of these together, in a known direction
-# ("sickness behaviour", Hart 1988), so the index adds her daily z-scores signed that way (like commercial health
-# index scores, e.g. Stangaferro et al. 2016), and a one-sided tabular CUSUM (Page 1954) accumulates the index over
-# days: S = max(0, S + index - K), flagged at S >= SICK_H. On the simulator (sim/eval_models.py), at 0.5% false
-# alarms, it flags a gradual illness after ~3.3 days on average against 5.6 for the per-metric check (README).
-# Grazing is left out on purpose: rest + graze + walk = 24 h, so "grazing down" mostly repeats "resting up" and
-# would count the same evidence twice (it raised false alarms 0% -> 1.5% on the simulator).
+
+
+RHYTHM_MIN_S = 1200
+RHYTHM_MIN_HOURS = 18
+
+
 SICK_SIGN = {"rest": 1, "walk": -1, "dist_km": -1, "temp": 1, "milk": -1}
-SICK_CLIP = 4.0                    # one metric can't carry the index alone
-DRIFT_DAYS, DRIFT_K, DRIFT_CAP = 7, 0.5, 3.0  # CUSUM over the last week; one wild day adds at most DRIFT_CAP
-SICK_H = 3.5                       # ponytail: tuned on the simulator (0 false alarms in 660 cow-days); retune on a herd
+SICK_CLIP = 4.0
+DRIFT_DAYS, DRIFT_K, DRIFT_CAP = 7, 0.5, 3.0
+SICK_H = 3.5
 
 
 def day_metrics(rows, sleeps, t0, t1, milk_kg=None):
-    """One cow's readings in [t0, t1) (dicts with ts, fix, lat, lon, hdop, temp_c, rest_s, graze_s, walk_s; sorted)
-    -> {metric: value or None}, scaled to 24 h. A metric is None when that part of the data covers too little."""
     span, out = t1 - t0, dict.fromkeys(k for k, *_ in METRICS)
     acc = [sum(r[k] or 0 for r in rows) for k in ACTIVITY]
     if sum(acc) >= MIN_COVERAGE * span:
@@ -308,31 +273,28 @@ def day_metrics(rows, sleeps, t0, t1, milk_kg=None):
             h = int((r["ts"] - t0) // 3600)
             walk_h[h] = walk_h.get(h, 0) + (r["walk_s"] or 0)
         out["walk_peak"] = round(max(sum(walk_h.get(h + i, 0) for i in range(6)) for h in walk_h) / 3600, 2)
-        act = {}  # by CLOCK hour (0-23): [active s, total s], for the circadian model (rhythm())
+        act = {}
         for r in rows:
-            a = act.setdefault(time.localtime(r["ts"] - 1).tm_hour, [0, 0])  # -1: a reading covers the time before it
+            a = act.setdefault(time.localtime(r["ts"] - 1).tm_hour, [0, 0])
             a[0] += (r["graze_s"] or 0) + (r["walk_s"] or 0)
             a[1] += sum(r[k] or 0 for k in ACTIVITY)
         out["act_h"] = {h: round(a / t, 3) for h, (a, t) in act.items() if t >= RHYTHM_MIN_S}
     fx = [r for r in rows if r["fix"] and r["lat"] is not None and (r["hdop"] is None or r["hdop"] <= 5)]
-    # each fix stands for the time until the next one (capped: in a long silence we don't know where she was)
     w = [min(b["ts"] - a["ts"], GAP_S) for a, b in zip(fx, fx[1:])] + ([min(t1 - fx[-1]["ts"], GAP_S)] if fx else [])
     covered = sum(w)
     if covered >= MIN_COVERAGE * span:
         beds = [(f["coords"][0], {**SLEEP_DEFAULT, **(f.get("props") or {})}["radius_m"]) for f in sleeps]
         at_bed = sum(s for r, s in zip(fx, w) if any(haversine_m(r["lat"], r["lon"], *c) <= rad for c, rad in beds))
         out["sleep_area"] = round(at_bed / covered * 24, 2) if beds else None
-        pos = {}  # hourly mean position, so relative_herd() can measure her distance from the herd hour by hour
+        pos = {}
         for r in fx:
             pos.setdefault(int((r["ts"] - t0) // 3600), []).append((r["lat"], r["lon"]))
         out["pos_h"] = {h: (sum(p[0] for p in v) / len(v), sum(p[1] for p in v) / len(v)) for h, v in pos.items()}
         out["hours"] = math.ceil(span / 3600)
-        # GPS distance grows with the fix rate (jitter adds up), so measure on one fix per DIST_STEP_S whatever the rate
         thin = []
         for r in fx:
             if not thin or r["ts"] - thin[-1]["ts"] >= DIST_STEP_S:
                 thin.append(r)
-        # only within stretches of data: across a gap the path is unknown (and `covered` doesn't count the gap)
         runs, dist = [[]], 0.0
         for r in thin:
             if runs[-1] and r["ts"] - runs[-1][-1]["ts"] > GAP_S:
@@ -340,12 +302,12 @@ def day_metrics(rows, sleeps, t0, t1, milk_kg=None):
             runs[-1].append(r)
         for run in runs:
             dist += track_distance_m([(r["ts"], r["lat"], r["lon"], r["hdop"]) for r in run])
-        moving = sum(run[-1]["ts"] - run[0]["ts"] for run in runs)  # time those stretches span
+        moving = sum(run[-1]["ts"] - run[0]["ts"] for run in runs)
         out["dist_km"] = round(dist / 1000 * span / moving, 2) if moving >= MIN_COVERAGE * span else None
     temps = [r["temp_c"] for r in rows if r["temp_c"] is not None]
     if len(temps) >= 12:
         out["temp"] = round(sum(temps) / len(temps), 2)
-        hours = {}  # hourly means, so relative_temp() can compare with the herd hour by hour
+        hours = {}
         for r in rows:
             if r["temp_c"] is not None:
                 hours.setdefault(int((r["ts"] - t0) // 3600), []).append(r["temp_c"])
@@ -360,15 +322,11 @@ def _median(xs):
 
 
 def unusual(today, past, herd_past=()):
-    """today: day_metrics() of the last 24 h; past: her previous days; herd_past: the other cows' previous days.
-    -> {"metrics": {key: {today, usual, z, base}}, "reasons": [...]}. `reasons` is [] when normal, None when
-    nothing could be compared yet. Each metric uses her own days if she has MIN_OWN_DAYS of it, else the herd's."""
     res = {"metrics": {}, "reasons": None}
     for key, label, unit, floor, alerts in METRICS:
         x = (today or {}).get(key)
         own = [d[key] for d in past if d.get(key) is not None]
         herd = [d[key] for d in herd_past if d.get(key) is not None]
-        # the herd stands in only when she has a value of her own (a beef cow gets no "usual milk" from the dairy cows)
         pool, base = ((own, "own") if len(own) >= MIN_OWN_DAYS else
                       (herd, "herd") if len(herd) >= MIN_OWN_DAYS and (x is not None or own) else (None, None))
         m = {"label": label, "unit": unit, "today": x, "usual": None, "z": None, "base": base, "days": len(own),
@@ -396,9 +354,6 @@ def _corr(a, b):
 
 
 def rhythm_profile(days):
-    """Her expected active share (grazing + walking) at each clock hour: the median over `days` (day_metrics with
-    act_h). -> {hour: share}; hours with under 3 days of data are left out. This is the behaviour prediction:
-    what she should be doing at that hour on a normal day."""
     by_h = {}
     for d in days:
         for h, v in (d.get("act_h") or {}).items():
@@ -407,7 +362,6 @@ def rhythm_profile(days):
 
 
 def rhythm_score(day, profile):
-    """Correlation of one day's hourly activity with the profile, or None with under RHYTHM_MIN_HOURS hours."""
     act = {int(h): v for h, v in ((day or {}).get("act_h") or {}).items()}
     hours = [h for h in act if h in profile]
     if len(hours) < RHYTHM_MIN_HOURS:
@@ -417,8 +371,6 @@ def rhythm_score(day, profile):
 
 
 def with_rhythm(today, past):
-    """Adds "rhythm" to today (against the profile of all her past days) and to each past day (against the others,
-    so a day isn't compared with itself). past: newest first. -> (today, past, profile)."""
     profile = rhythm_profile(past)
     out = []
     for i, d in enumerate(past):
@@ -427,19 +379,14 @@ def with_rhythm(today, past):
 
 
 def sickness_index(zs):
-    """{metric: z} -> the signed sum / sqrt(n) over the SICK_SIGN metrics she has (about N(0, 1) on a normal day),
-    or None. Positive = looking sick."""
     v = [SICK_SIGN[k] * max(-SICK_CLIP, min(SICK_CLIP, zs[k])) for k in SICK_SIGN if zs.get(k) is not None]
     return sum(v) / math.sqrt(len(v)) if v else None
 
 
 def sick_cusum(today, past):
-    """CUSUM of the sickness index over the last DRIFT_DAYS days, each day's z-scores against the BASELINE_DAYS
-    before it. past: newest first. -> {"index": today's index, "s": CUSUM, "days": days it has been rising,
-    "z": today's z per metric}."""
     seq, s, days, idx, zs = [today or {}] + list(past), 0.0, 0, None, {}
     floors = {k: f for k, _, _, f, _ in METRICS}
-    for i in range(min(DRIFT_DAYS, len(seq)) - 1, -1, -1):  # oldest first
+    for i in range(min(DRIFT_DAYS, len(seq)) - 1, -1, -1):
         zs = {k: _z(seq[i].get(k), [d[k] for d in seq[i + 1:i + 1 + BASELINE_DAYS] if d.get(k) is not None],
                     floors[k]) for k in SICK_SIGN}
         idx = sickness_index(zs)
@@ -451,8 +398,6 @@ def sick_cusum(today, past):
             "z": {k: None if v is None else round(v, 1) for k, v in zs.items()}}
 
 
-# ---------- alerts: what is wrong, how sure, and what the farmer should do ----------
-# kind: (title, default severity, suggested action). "act" = go and see her now, "watch" = keep an eye on her today.
 ALERT_INFO = {
     "missing": ("Missing", "act", "Go to her last position on the map; check the fences and the collar."),
     "outside": ("Outside the perimeter", "act", "Bring her back and check the fence where she got out."),
@@ -482,17 +427,13 @@ def make_alert(kind, reason, severity=None):
     return {"kind": kind, "title": title, "severity": severity or sev, "reason": reason, "action": action}
 
 
-# ponytail: every threshold below is tuned on the simulator only (sim/eval_unusual.py scores each pattern).
-# Retune on a real herd with the farmer's verdicts (alert.verdict).
-# The walk reading carries classifier noise (~3% of resting reads as walking, model/activity_model.json), so a real
-# doubling of walking shows as +30-60% on it: the walk-based patterns use small floors and an absolute minimum rise.
-HEAT_Z, HEAT_RISE_H, HEAT_FLOOR = 2.5, 0.2, 0.1  # busiest-6-h walking: z above her usual AND this many hours more
-LAME_DAYS, LAME_REST_Z, LAME_MOVE_Z = 3, 1.5, -1.0  # each of the last 3 days: resting up, walking or distance down
-LAME_FLOOR = {"rest": 0.4, "walk": 0.15, "dist_km": 0.3}  # (3 days in a row: smaller floors than METRICS)
-ILL_Z, ILL_TEMP_Z = 2.0, 1.5         # resting up, grazing down, temperature up
-ISO_HOURS = 4                        # isolated = every one of the last 4 hours ...
-ISO_FACTOR, ISO_EXTRA_M, ISO_MIN_DAYS = 1.8, 100, 3  # ... > 1.8x her usual p90 distance from the herd AND 100 m more
-CALVING_RESTLESS_Z = 1.0             # isolated after a restless day (busiest 6 h of walking up) = possible calving
+HEAT_Z, HEAT_RISE_H, HEAT_FLOOR = 2.5, 0.2, 0.1
+LAME_DAYS, LAME_REST_Z, LAME_MOVE_Z = 3, 1.5, -1.0
+LAME_FLOOR = {"rest": 0.4, "walk": 0.15, "dist_km": 0.3}
+ILL_Z, ILL_TEMP_Z = 2.0, 1.5
+ISO_HOURS = 4
+ISO_FACTOR, ISO_EXTRA_M, ISO_MIN_DAYS = 1.8, 100, 3
+CALVING_RESTLESS_Z = 1.0
 
 
 def _z(x, pool, floor):
@@ -503,22 +444,17 @@ def _z(x, pool, floor):
 
 
 def health_alerts(today, past, herd_past=()):
-    """today: day_metrics() of the last 24 h (after relative_temp/relative_herd); past: her previous calendar days,
-    NEWEST FIRST; herd_past: the other cows' days. -> unusual() result plus "alerts": specific patterns first
-    (heat, lameness, illness, calving, isolation); the generic "unusual" alert only when no pattern explains it."""
     today, past, profile = with_rhythm(today, list(past))
     res = unusual(today, past, herd_past)
     res["sickness"] = sick_cusum(today, past)
-    # behaviour prediction for the dashboard: her expected active share per clock hour vs the last 24 h
     res["rhythm"] = {"expected": profile, "actual": (today or {}).get("act_h") or {}}
     today, alerts = today or {}, []
-    own = lambda key, days=past: [d[key] for d in days if d.get(key) is not None]  # noqa: E731
+    own = lambda key, days=past: [d[key] for d in days if d.get(key) is not None]
     mz = {k: m["z"] for k, m in res["metrics"].items()}
     z_peak = _z(today.get("walk_peak"), own("walk_peak"), HEAT_FLOOR)
     if z_peak is not None and z_peak >= HEAT_Z and today["walk_peak"] >= _median(own("walk_peak")) + HEAT_RISE_H:
         alerts.append(make_alert("heat", f"Walking {today['walk_peak']:.1f} h in her busiest 6 h vs usual "
                                          f"{_median(own('walk_peak')):.1f} h"))
-    # lameness: the last LAME_DAYS days (today + the days before) against the days before those
     base, window = past[LAME_DAYS - 1:], [today] + list(past[:LAME_DAYS - 1])
     z = {k: [_z(d.get(k), own(k, base), f) for d in window] for k, f in LAME_FLOOR.items()}
     zm = [min(v for v in (w, d) if v is not None) if (w, d) != (None, None) else None
@@ -529,7 +465,7 @@ def health_alerts(today, past, herd_past=()):
     if (mz.get("rest") or 0) >= ILL_Z and (mz.get("graze") or 0) <= -ILL_Z and (mz.get("temp") or 0) >= ILL_TEMP_Z:
         alerts.append(make_alert("ill", f"Resting {today['rest']:.1f} h, grazing {today['graze']:.1f} h, "
                                         f"{today['temp']:+.1f} °C vs the herd"))
-    elif res["sickness"]["s"] >= SICK_H:  # early: small changes adding up over days, all in the sick direction
+    elif res["sickness"]["s"] >= SICK_H:
         sk = res["sickness"]
         parts = [f"{dict((m[0], m[1]) for m in METRICS)[k].lower()} {'up' if v > 0 else 'down'}"
                  for k, v in sk["z"].items() if v is not None and SICK_SIGN[k] * v >= 1]
@@ -551,8 +487,6 @@ def health_alerts(today, past, herd_past=()):
 
 
 def relative_herd(profiles):
-    """{collar_id: day_metrics} -> same, plus herd_m (90th percentile over the hours of her distance from the median
-    position of the other cows) and herd_now_m (the least of the last ISO_HOURS hours: away all that time)."""
     by_hour = {}
     for cid, m in profiles.items():
         for h, p in (m.get("pos_h") or {}).items():
@@ -562,7 +496,7 @@ def relative_herd(profiles):
         d = {}
         for h, p in (m.get("pos_h") or {}).items():
             others = [q for c, q in by_hour[h].items() if c != cid]
-            if len(others) >= 2:  # ponytail: one herd centre; per-perimeter centres if herds are kept apart
+            if len(others) >= 2:
                 d[h] = haversine_m(p[0], p[1], _median([q[0] for q in others]), _median([q[1] for q in others]))
         vals = sorted(d.values())
         last = [d.get(m.get("hours", 24) - 1 - k) for k in range(ISO_HOURS)]
@@ -571,15 +505,12 @@ def relative_herd(profiles):
     return out
 
 
-HEAT_STRESS_C = 1.5  # herd's collars this much warmer than usual at this time of day ...
-HEAT_STRESS_SHARE = 2 / 3  # ... with at least this share of the cows 1 °C+ warmer: they warm up together
+HEAT_STRESS_C = 1.5
+HEAT_STRESS_SHARE = 2 / 3
 
 
 def heat_stress(today, past, now):
-    """today: {cid: day_metrics of the 24 h ending at now}; past: [{cid: day_metrics of a calendar day}].
-    Compares each cow's last 3 h of collar temperature with her usual at the same clock hours -> alert or None.
-    ponytail: collar NTC (skin/air), so a hot day alone can trip it; add weather data (THI) to tell them apart."""
-    keys = (21, 22, 23)  # the last 3 hours of a 24 h window
+    keys = (21, 22, 23)
     clock = [time.localtime(now - 86400 + 3600 * k + 1800).tm_hour for k in keys]
     deltas = []
     for cid, m in today.items():
@@ -602,25 +533,21 @@ def heat_stress(today, past, now):
     return None
 
 
-STILL_R_M = 25          # all fixes within this of her last position = she hasn't moved
-COLLAR_OFF_S = 2 * 3600  # not moved for 2 h AND the accelerometer is dead flat (or the collar is at air temperature)
-COLLAR_FLAT = 0.995      # share of "rest": a cow lying still still twitches (~3% reads as walking, see sim CLASSIFIER)
-COLLAR_COLD_C = -4.0     # collar this much colder than the herd = not on a warm neck
-CAST_S = 4 * 3600        # still this long, mostly resting, away from a sleeping point (healthy cows: sim 3 h+ ~4%/day)
+STILL_R_M = 25
+COLLAR_OFF_S = 2 * 3600
+COLLAR_FLAT = 0.995
+COLLAR_COLD_C = -4.0
+CAST_S = 4 * 3600
 CAST_REST = 0.8
-BATT_WATCH_MV, BATT_ACT_MV = 3500, 3350  # ponytail: single-cell LiPo guesses; use the real discharge curve
+BATT_WATCH_MV, BATT_ACT_MV = 3500, 3350
 
 
 def at_sleeping_point(lat, lon, sleeps):
-    """Within any sleeping point's radius, whatever the time (a long lie in the barn is never 'cast')."""
     return lat is not None and any(haversine_m(lat, lon, *f["coords"][0]) <= {**SLEEP_DEFAULT, **(f.get("props") or {})}
                                    ["radius_m"] for f in sleeps)
 
 
 def collar_alerts(rows, herd_temp=None, at_bed=False):
-    """rows: one cow's recent readings (ts, fix, lat, lon, hdop, temp_c, rest_s, graze_s, walk_s, batt_mv), sorted.
-    herd_temp: the other cows' mean collar temp over the last hour; at_bed: she is at a sleeping point (a long lie
-    there is normal). -> alerts for a fallen collar, a cow down too long, a low battery."""
     out = []
     batt = next((r["batt_mv"] for r in reversed(rows) if r.get("batt_mv")), None)
     if batt is not None and batt < BATT_WATCH_MV:
@@ -647,11 +574,10 @@ def collar_alerts(rows, herd_temp=None, at_bed=False):
     return out
 
 
-RIVER_NEAR_M = 25  # beyond the river's band (width_m / 2)
+RIVER_NEAR_M = 25
 
 
 def near_river(lat, lon, rivers):
-    """Is the point within a river's band plus RIVER_NEAR_M? rivers: line features (props.width_m)."""
     for f in rivers:
         lat0, lon0 = f["coords"][0]
         pts = [to_xy(a, b, lat0, lon0) for a, b in f["coords"]]
@@ -663,7 +589,6 @@ def near_river(lat, lon, rivers):
 
 
 def status_of(alerts):
-    """Open alerts -> "act" / "watch" / "ok". Alerts the farmer marked false or known-reason don't count."""
     live = [a for a in alerts if a.get("verdict") not in ("false", "known")]
     return max((a["severity"] for a in live), key=SEVERITY_RANK.get, default="ok")
 
@@ -680,8 +605,6 @@ def parse_health_event(d):
     value = _num(d, "value", 0, 200 if kind == "milk" else 1e6, kind == "milk")
     return {"ts": ts, "kind": kind, "value": value, "notes": notes or None}
 
-
-# ---------- local geometry (metres around a reference point; fine at farm scale) ----------
 
 def to_xy(lat, lon, lat0, lon0):
     return (lon - lon0) * 111320 * math.cos(math.radians(lat0)), (lat - lat0) * 111320
@@ -701,11 +624,10 @@ def dist_to_segment(px, py, x1, y1, x2, y2):
     return math.hypot(px - x1 - t * dx, py - y1 - t * dy)
 
 
-PERIMETER_MARGIN_M = 15  # default GNSS error margin around a perimeter (props.margin_m overrides)
+PERIMETER_MARGIN_M = 15
 
 
 def inside_perimeters(lat, lon, perimeters):
-    """True if the point is inside any perimeter or within its error margin. None if there are no perimeters."""
     if not perimeters:
         return None
     for f in perimeters:
@@ -719,11 +641,10 @@ def inside_perimeters(lat, lon, perimeters):
     return False
 
 
-LORA_RANGE_M = 5000  # house = LoRa gateway; rural LoRa reaches kilometres (RESEARCH.md: ~15-20 km line of sight)
+LORA_RANGE_M = 5000
 
 
 def linked_radios(features):
-    """The house LoRa gateways' coverage: [(lat, lon, range_m)]. (Relay towers are gone: LoRa reaches far enough.)"""
     return [(*f["coords"][0], (f.get("props") or {}).get("range_m", LORA_RANGE_M))
             for f in features if f["geom"] == "point" and f["kind"] == "house"]
 
@@ -732,10 +653,10 @@ def covered(lat, lon, radios):
     return any(haversine_m(lat, lon, a, b) <= r for a, b, r in radios)
 
 
-ALERT_CLOSE_S = 60  # an alert closes once its condition has been gone this long (no flapping)
-DEAD_COLLAR_S = 1800  # inside a perimeter, only this much silence makes her missing (dead collar)
-MISSING_MIN_S = 180  # never call a cow missing for less than 3 min of silence
-MISSING_SILENCE = 3  # missing after this many expected report intervals with no data
+ALERT_CLOSE_S = 60
+DEAD_COLLAR_S = 1800
+MISSING_MIN_S = 180
+MISSING_SILENCE = 3
 SLEEP_DEFAULT = {"radius_m": 40, "from": "21:00", "to": "06:00"}
 
 
@@ -744,14 +665,12 @@ def _minutes(hhmm):
     return int(h) * 60 + int(m)
 
 
-PATH_STEP_S = 5     # her path is built from one fix per this many seconds
-BED_LEAVE_S = 600   # out of the sleeping area at least this long before coming back counts as a new arrival
-BED_SETTLE_S = 1800  # in the sleeping area this long = she's settled for the night: her path is wiped from there
+PATH_STEP_S = 5
+BED_LEAVE_S = 600
+BED_SETTLE_S = 1800
 
 
 def bed_stays(rows, sleeps):
-    """rows: one cow's readings (ts, fix, lat, lon), sorted. -> [(arrival ts, last ts inside)] of her stays at a
-    sleeping point, oldest first. GPS jitter at the edge of the radius (out for < BED_LEAVE_S) doesn't end a stay."""
     stays, out_since = [], None
     for r in rows:
         if not r["fix"] or r["lat"] is None:
@@ -768,29 +687,21 @@ def bed_stays(rows, sleeps):
 
 
 def path_start(rows, sleeps, asleep=False):
-    """Where her path should start, or None for the whole window: the arrival of her latest stay at a sleeping point
-    that lasted BED_SETTLE_S (she slept there), or of the stay she is in now if `asleep` (the simulator says so).
-    So the path is wiped once she settles for the night, and the next day starts fresh from her bed."""
     stays = bed_stays(rows, sleeps)
     if asleep and stays:
         return stays[-1][0]
     return next((a for a, b in reversed(stays) if b - a >= BED_SETTLE_S), None)
 
 
-# test controls shared by the dashboard and the simulator (in memory, gone on restart):
-# live = the cow open in the dashboard (the sim sends her every second); clock = force "day"/"night" for sleep logic
-# intents = what each simulated cow is up to ("going to sleep area", "grazing"...), shown on the map to debug the sim
-SIM = {"live": None, "live_until": 0, "clock": None, "intents": {}, "open": {}}  # open: collar_id -> expiry, every dashboard
+SIM = {"live": None, "live_until": 0, "clock": None, "intents": {}, "open": {}}
 
 
 def in_window(now_min, frm, to):
-    """Is minute-of-day now_min inside [frm, to)? Works across midnight (21:00 -> 06:00)."""
     a, b = _minutes(frm), _minutes(to)
     return a <= now_min < b if a <= b else now_min >= a or now_min < b
 
 
 def sleep_status(lat, lon, sleeps, now_min):
-    """None = not sleep time (or no sleeping points); True = at a sleeping point; False = out in the open."""
     active = []
     for f in sleeps:
         pr = {**SLEEP_DEFAULT, **(f.get("props") or {})}
@@ -798,14 +709,13 @@ def sleep_status(lat, lon, sleeps, now_min):
             if in_window(now_min, pr["from"], pr["to"]):
                 active.append((f["coords"][0], pr["radius_m"]))
         except (ValueError, AttributeError):
-            continue  # badly typed time in props: ignore that point
+            continue
     if not active or lat is None:
         return None
     return any(haversine_m(lat, lon, *c) <= r for c, r in active)
 
 
 def rdp(pts, eps):
-    """Douglas-Peucker line simplification on [(x, y, ...)] in metres."""
     if len(pts) < 3:
         return pts
     (x1, y1), (x2, y2) = pts[0][:2], pts[-1][:2]
@@ -814,21 +724,17 @@ def rdp(pts, eps):
     return rdp(pts[:i + 1], eps)[:-1] + rdp(pts[i:], eps) if d > eps else [pts[0], pts[-1]]
 
 
-# ---------- timeline: raw GNSS points -> one continuous, smoothed path + "stays" and "moves" ----------
-STAY_RADIUS_M = 20   # points within this of the stay's centre belong to the same stay (GNSS noise + grazing in place)
-STAY_MIN_S = 600     # shorter pauses are part of a move (grazing along), unless the cow was detected down
-MERGE_M = 30         # neighbouring stays closer than this (with <=2 points of moving between) become one stay
-SMOOTH_S = 90        # smoothing window (s), at least 1.6 report intervals: removes GNSS jitter, keeps real turns
-GAP_S = 900          # no data for longer than this (and 3 intervals) = a gap, drawn dashed ("path unknown")
-SIMPLIFY_M = 2.0     # Douglas-Peucker tolerance for the drawn line
+STAY_RADIUS_M = 20
+STAY_MIN_S = 600
+MERGE_M = 30
+SMOOTH_S = 90
+GAP_S = 900
+SIMPLIFY_M = 2.0
 
 
 def timeline(rows):
-    """-> {"path": [[lat, lon, ts, gap], ...], "segments": [...]}.
-    The path is ONE continuous line through the whole window (stays collapse to their centre), so it never breaks;
-    gap=1 marks a vertex reached after a long silence. Segments index into the path."""
     fx = [r for r in rows if r["fix"] and r["lat"] is not None and (r["hdop"] is None or r["hdop"] <= 5)]
-    if len(fx) > 2:  # drop single-point spikes only (far from BOTH neighbours); a real relocation is kept
+    if len(fx) > 2:
         def fast(a, b):
             return haversine_m(a["lat"], a["lon"], b["lat"], b["lon"]) / max(abs(b["ts"] - a["ts"]), 1) > 3
         fx = [fx[0]] + [b for a, b, c in zip(fx, fx[1:], fx[2:]) if not (fast(a, b) and fast(b, c))] + [fx[-1]]
@@ -841,7 +747,6 @@ def timeline(rows):
     gaps = sorted(b - a for a, b in zip(ts, ts[1:])) or [300]
     step = max(gaps[len(gaps) // 2], 1)
 
-    # 1) time-weighted smoothing (works the same for 10 s and 5 min reporting); good fixes count more
     win = max(SMOOTH_S, 1.6 * step)
     xy = []
     for i in range(len(fx)):
@@ -856,10 +761,9 @@ def timeline(rows):
         xy.append((sx / sw, sy / sw))
 
     downs = down_episodes(rows)
-    is_down = lambda t: any(e["start"] <= t < e["end"] for e in downs)  # noqa: E731
+    is_down = lambda t: any(e["start"] <= t < e["end"] for e in downs)
 
-    # 2) cluster consecutive points into stays, the rest are moves
-    groups, i = [], 0  # (kind, i_from, i_to)
+    groups, i = [], 0
     while i < len(fx):
         k, sx, sy = i + 1, xy[i][0], xy[i][1]
         while (k < len(fx) and ts[k] - ts[k - 1] <= GAP_S
@@ -878,7 +782,7 @@ def timeline(rows):
     def centre_of(a, b):
         return (sum(p[0] for p in xy[a:b + 1]) / (b - a + 1), sum(p[1] for p in xy[a:b + 1]) / (b - a + 1))
 
-    merged = []  # merge stays that are really one: same place, only a short shuffle (or nothing) in between
+    merged = []
     for g in groups:
         merged.append(g)
         while True:
@@ -896,8 +800,7 @@ def timeline(rows):
             del merged[merged.index(prev):]
             merged.append(["stay", prev[1], cur[2]])
 
-    # 3) one continuous path: stay = its centre at arrival and departure time; move = smoothed points
-    verts = []  # (x, y, t, keep)  keep = never simplify away (stay anchors)
+    verts = []
     seg_meta = []
     for kind, a, b in merged:
         if kind == "stay":
@@ -907,11 +810,9 @@ def timeline(rows):
         else:
             seg_meta.append((kind, a, b, len(verts)))
             verts += [(xy[j][0], xy[j][1], ts[j], False) for j in range(a, b + 1)]
-    # mark data gaps on the ORIGINAL timestamps (a stay's own arrival->departure is not a gap) ...
     gap_s = max(GAP_S, 3 * step)
     verts = [(*v, i > 0 and v[2] - verts[i - 1][2] > gap_s and (v[0], v[1]) != verts[i - 1][:2])
              for i, v in enumerate(verts)]
-    # ... then simplify runs of move points between anchors (stay centres), splitting runs at gaps
     out_v, run = [], []
     for v in verts:
         if v[3] or v[4]:
@@ -927,7 +828,7 @@ def timeline(rows):
         path.append([lat, lon, t, int(gap)])
     times = [p[2] for p in path]
 
-    def idx(t):  # first path vertex at/after time t
+    def idx(t):
         lo, hi = 0, len(times)
         while lo < hi:
             mid = (lo + hi) // 2
@@ -937,11 +838,9 @@ def timeline(rows):
                 hi = mid
         return min(lo, len(times) - 1)
 
-    # 4) segments (for the itinerary), indexing into the path
     segs = []
     for n, (kind, a, b, _) in enumerate(seg_meta):
         if kind == "stay" and segs and segs[-1]["type"] == "stay":
-            # stay right after stay (different places): the leg between them is a move too
             i0, i1 = segs[-1]["i1"], idx(ts[a])
             part = path[i0:i1 + 1]
             segs.append({"type": "move", "start": segs[-1]["end"], "end": ts[a], "i0": i0, "i1": i1,
@@ -960,7 +859,6 @@ def timeline(rows):
                 seg["down"] = {k: e[k] for k in ("p_rest", "p_eating", "confidence", "alt_drop_m", "source")}
             segs.append(seg)
         else:
-            # a move runs from the previous stay's departure to the next stay's arrival
             t_start = ts[seg_meta[n - 1][2]] if n > 0 else ts[a]
             t_end = ts[seg_meta[n + 1][1]] if n + 1 < len(seg_meta) else ts[b]
             i0, i1 = idx(t_start), idx(t_end)
@@ -971,30 +869,27 @@ def timeline(rows):
     return {"path": path, "segments": segs}
 
 
-# ---------- storage ----------
-
 class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         old = self.db.execute("SELECT sql FROM sqlite_master WHERE name='feature'").fetchone()
-        if old and "point" not in old[0]:  # pre-'point'/'props' schema: rebuild, keep rows
+        if old and "point" not in old[0]:
             self.db.executescript("ALTER TABLE feature RENAME TO feature_old;" + SCHEMA +
                                   "INSERT INTO feature (id, kind, geom, name, coords) "
                                   "SELECT id, kind, geom, name, coords FROM feature_old; DROP TABLE feature_old;")
         self.db.executescript(SCHEMA)
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(reading)")}
-        for k in ACTIVITY:  # DBs from before the accelerometer: add the columns, keep every reading
+        for k in ACTIVITY:
             if k not in cols:
                 self.db.execute(f"ALTER TABLE reading ADD COLUMN {k} INTEGER")
-        self.lock = threading.Lock()  # ponytail: one global lock, fine for a PoC herd
-        self.hlock = threading.Lock()  # health caches below
-        self.cows_lock, self._cows = threading.Lock(), None  # cows() cache
+        self.lock = threading.Lock()
+        self.hlock = threading.Lock()
+        self.cows_lock, self._cows = threading.Lock(), None
         self._days, self._days_at, self._days_key, self._today = {}, {}, None, None
         self.herd_alert = None
 
     def seed_features(self, features):
-        """First run only: copy the hardcoded farm features into the DB; after that the DB is the truth."""
         if self.q("SELECT 1 FROM feature LIMIT 1"):
             return
         for f in features:
@@ -1008,7 +903,7 @@ class Store:
         return rows
 
     def save_feature(self, f, fid=None):
-        self._cows = None  # status depends on this: recompute on the next cows()
+        self._cows = None
         with self.lock, self.db:
             args = (f["kind"], f["geom"], f["name"], json.dumps(f["coords"]), json.dumps(f["props"]))
             if fid is None:
@@ -1020,15 +915,12 @@ class Store:
             return fid
 
     def delete_feature(self, fid):
-        self._cows = None  # status depends on this: recompute on the next cows()
+        self._cows = None
         with self.lock, self.db:
             if not self.db.execute("DELETE FROM feature WHERE id=?", (fid,)).rowcount:
                 raise LookupError
 
     def heatmap(self, since, cell_m, collar_id=None):
-        """Time-spent grid -> [[lat, lon, weight 0-1]], weight scaled to the 95th percentile.
-        Each fix counts for the SECONDS until that cow's next fix (capped at GAP_S: during a data gap we don't know
-        where she was), so a collar reporting every 10 s doesn't outweigh one reporting every 5 min."""
         sql = "SELECT collar_id, ts, lat, lon FROM reading WHERE fix=1 AND ts>=? AND (hdop IS NULL OR hdop<=5)"
         args = [since]
         if collar_id:
@@ -1042,11 +934,11 @@ class Store:
         bins = {}
         for r, nxt in zip(rows, rows[1:] + [None]):
             same = nxt is not None and nxt["collar_id"] == r["collar_id"]
-            secs = min(nxt["ts"] - r["ts"], GAP_S) if same else 300  # last fix of a cow: one typical interval
+            secs = min(nxt["ts"] - r["ts"], GAP_S) if same else 300
             k = (round(r["lat"] / dlat), round(r["lon"] / dlon))
             bins[k] = bins.get(k, 0) + secs
         counts = sorted(bins.values())
-        top = counts[int(len(counts) * 0.95)] if len(counts) > 20 else counts[-1]  # p95: one hot cell can't wash out the rest
+        top = counts[int(len(counts) * 0.95)] if len(counts) > 20 else counts[-1]
         return [[round(i * dlat, 7), round(j * dlon, 7), round(min(n / top, 1), 3)] for (i, j), n in bins.items()]
 
     def insert(self, r):
@@ -1057,13 +949,13 @@ class Store:
             cur = self.db.execute(
                 f"INSERT OR IGNORE INTO reading ({','.join(cols)}) VALUES ({','.join(':' + c for c in cols)})",
                 {**dict.fromkeys(ACTIVITY), **r, "rx_ts": int(time.time())})
-        if cur.rowcount == 1 and r["ts"] < time.time() - 3600:  # a late, buffered upload: redo that day's profile
+        if cur.rowcount == 1 and r["ts"] < time.time() - 3600:
             with self.hlock:
                 self._days.pop(time.strftime("%Y-%m-%d", time.localtime(r["ts"])), None)
         return cur.rowcount == 1
 
     def update_profile(self, cid, d, only_empty=False):
-        self._cows = None  # status depends on this: recompute on the next cows()
+        self._cows = None
         fields = {k: d[k] for k in PROFILE_FIELDS if k in d}
         for k, v in fields.items():
             if v is not None and (not isinstance(v, str) or len(v) > 500):
@@ -1078,13 +970,11 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute(sql, args)]
 
-    COWS_TTL_S = 5  # the full status pass (distances, health, alerts) is reused this long; positions are always fresh
+    COWS_TTL_S = 5
     LIVE_FIELDS = ("ts", "lat", "lon", "temp_c", "batt_mv", "fix", "last_lat", "last_lon")
 
     def cows(self):
-        """Every cow with her status. The dashboard polls this every second while a cow is open: the expensive pass
-        (_cows_full) runs at most every COWS_TTL_S; in between only each cow's latest reading is re-read."""
-        with self.cows_lock:  # one full pass at a time (dashboard + the background alert thread)
+        with self.cows_lock:
             if self._cows and time.time() - self._cows[0] < self.COWS_TTL_S:
                 live = {r["collar_id"]: r for r in self._latest()}
                 return [{**c, **{k: live[c["collar_id"]][k] for k in self.LIVE_FIELDS}} if c["collar_id"] in live else c
@@ -1111,12 +1001,10 @@ class Store:
         for p in self.q("SELECT collar_id, ts, fix, lat, lon, hdop, temp_c, rest_s, graze_s, walk_s, batt_mv "
                         "FROM reading WHERE ts>=? ORDER BY ts", (day_start,)):
             mine = pts.setdefault(p["collar_id"], [])
-            # distance on one fix per DIST_STEP_S, like the health check: GPS jitter between fast (live) fixes would
-            # add up to fake metres, and it's far cheaper
             if not mine or p["ts"] - mine[-1][0] >= DIST_STEP_S or not p["fix"]:
                 mine.append((p["ts"], p["lat"] if p["fix"] else None, p["lon"], p["hdop"]))
             recent.setdefault(p["collar_id"], []).append(p)
-        hour_temp = {}  # each cow's mean collar temp over the last hour (a fallen collar reads air temperature)
+        hour_temp = {}
         for cid, rs in recent.items():
             t = [r["temp_c"] for r in rs if r["ts"] >= day_start + 82800 and r["temp_c"] is not None]
             if t:
@@ -1129,11 +1017,11 @@ class Store:
         now = time.time()
         lt = time.localtime(now)
         now_min = lt.tm_hour * 60 + lt.tm_min
-        if SIM["clock"]:  # forced from the sim: night = start of the sleep window, day = noon
+        if SIM["clock"]:
             fr = {**SLEEP_DEFAULT, **((sleeps[0].get("props") or {}) if sleeps else {})}["from"]
             now_min = int(fr[:2]) * 60 + int(fr[3:5]) if SIM["clock"] == "night" else 12 * 60
         health = self.health(sleeps)
-        night = False  # sleep time at any sleeping point (the default window when there are none)
+        night = False
         for pr in [{**SLEEP_DEFAULT, **(f.get("props") or {})} for f in sleeps] or [SLEEP_DEFAULT]:
             try:
                 night = night or in_window(now_min, pr["from"], pr["to"])
@@ -1149,14 +1037,10 @@ class Store:
         for c in rows:
             mine = pts.get(c["collar_id"], [])
             c["dist_24h_m"] = round(track_distance_m(mine))
-            # missing: last position outside every linked signal area, or the collar went quiet
-            # her slow cadence (90th pct of recent gaps), so a burst of fast/live readings or a changed
-            # interval never makes a normal report look late
-            stamps = [r["ts"] for r in recent.get(c["collar_id"], [])[-50:]]  # every reading, not the thinned ones
+            stamps = [r["ts"] for r in recent.get(c["collar_id"], [])[-50:]]
             gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
             expected = gaps[int(len(gaps) * 0.9)] if gaps else 300
             reasons = []
-            # inside a perimeter she is where she should be: never missing (only a long-dead collar counts)
             fenced = c["last_lat"] is not None and inside_perimeters(c["last_lat"], c["last_lon"], perims) is True
             if not fenced and c["last_lat"] is not None and radios and not covered(c["last_lat"], c["last_lon"], radios):
                 reasons.append("outside signal range")
@@ -1165,15 +1049,12 @@ class Store:
                 reasons.append(f"no data for {int((now - c['ts']) // 60)} min")
             c["missing"] = bool(reasons)
             c["missing_reason"] = ", ".join(reasons) or None
-            # sleep time and not at a sleeping point = left out in the open
             c["out_at_night"] = sleep_status(c["last_lat"], c["last_lon"], sleeps, now_min) is False
-            # a sleeping point is an allowed area at any hour (it may sit outside the fence)
             c["outside"] = (inside_perimeters(c["last_lat"], c["last_lon"], perims) is False
                             and not at_sleeping_point(c["last_lat"], c["last_lon"], sleeps)
                             if c["last_lat"] is not None else None)
             c["near_river_night"] = bool(night and c["last_lat"] is not None
                                          and near_river(c["last_lat"], c["last_lon"], rivers))
-            # everything wrong with her right now -> the alert table
             cid, found = c["collar_id"], list(c["health"]["alerts"])
             if c["missing"]:
                 found.append(make_alert("missing", c["missing_reason"]))
@@ -1191,16 +1072,13 @@ class Store:
                 active[(cid, a["kind"])] = a
         open_ = self.sync_alerts(active, int(now))
         for c in rows:
-            # her colour = what is wrong right now; the inbox keeps the ALERT_CLOSE_S grace
             c["alerts"] = sorted((a for a in open_ if a["collar_id"] == c["collar_id"]
                                   and (c["collar_id"], a["kind"]) in active),
                                  key=lambda a: -SEVERITY_RANK[a["severity"]])
             c["status"] = status_of(c["alerts"])
         return rows
 
-    # ---- alerts: opened while a condition holds, closed ALERT_CLOSE_S after it stops; the farmer labels them ----
     def sync_alerts(self, active, now):
-        """active: {(collar_id, kind): make_alert()} -> every open alert (dicts, with title)."""
         with self.lock, self.db:
             open_ = {(r["collar_id"], r["kind"]): dict(r)
                      for r in self.db.execute("SELECT * FROM alert WHERE closed IS NULL")}
@@ -1220,7 +1098,6 @@ class Store:
         return [_titled(r) for r in rows]
 
     def alerts(self, since, collar_id=None):
-        """Open alerts plus the ones closed since `since`, newest first, with the cow's name."""
         sql = ("SELECT a.*, c.name FROM alert a LEFT JOIN cow c ON c.collar_id=a.collar_id "
                "WHERE (a.closed IS NULL OR a.closed>=?)")
         args = [since]
@@ -1230,7 +1107,7 @@ class Store:
         return [_titled(r) for r in self.q(sql + " ORDER BY a.closed IS NOT NULL, a.opened DESC", args)]
 
     def set_verdict(self, aid, d):
-        self._cows = None  # a verdict changes her status
+        self._cows = None
         if not isinstance(d, dict) or d.get("verdict") not in VERDICTS + (None,):
             raise BadRequest(f"verdict must be one of {', '.join(VERDICTS)} or null")
         note = d.get("note")
@@ -1242,13 +1119,12 @@ class Store:
                 raise LookupError
 
     def timeline(self, cid, since, from_bed=False):
-        """from_bed: start at her latest arrival at a sleeping point (within the window), so the path resets daily."""
         rows, kept = self.q("SELECT ts, fix, lat, lon, alt, hdop, rest_s, graze_s FROM reading "
                             "WHERE collar_id=? AND ts>=? ORDER BY ts", (cid, since)), []
-        for r in rows:  # live mode sends a fix every second; one per PATH_STEP_S is plenty (the path is smoothed anyway)
+        for r in rows:
             if not kept or r["ts"] - kept[-1]["ts"] >= PATH_STEP_S:
                 kept.append(r)
-            else:  # keep the activity counters of the dropped readings (down detection reads them)
+            else:
                 for k in ("rest_s", "graze_s"):
                     if r[k] is not None:
                         kept[-1][k] = (kept[-1][k] or 0) + r[k]
@@ -1263,7 +1139,6 @@ class Store:
         return [f for f in self.features() if f["kind"] == "perimeter" and f["geom"] == "polygon"]
 
     def track(self, cid, since, bucket=None):
-        """Her raw readings, or with `bucket` (s) one averaged row per bucket (the 24 h temperature chart)."""
         if bucket:
             return self.q("SELECT CAST(ts / ? AS INT) * ? + ? / 2 AS ts, AVG(temp_c) AS temp_c, AVG(batt_mv) AS batt_mv "
                           "FROM reading WHERE collar_id=? AND ts>=? GROUP BY CAST(ts / ? AS INT) ORDER BY 1",
@@ -1305,14 +1180,12 @@ class Store:
                 "temp_avg": round(sum(temps) / len(temps), 1) if temps else None,
                 "down_min": round(downs.get(day, [0, 0])[0] / 60),
                 "down_bouts": downs.get(day, [0, 0])[1],
-                # accelerometer hours that day (None for collars without one)
                 **{k[:-2] + "_h": (round(sum(p[k] or 0 for p in ps) / 3600, 1)
                                    if any(p[k] is not None for p in ps) else None) for k in ACTIVITY},
                 "sleep_h": m["sleep_area"], "milk_kg": m["milk"],
             })
         return out
 
-    # ---- health ----
     def _rows_by_cow(self, t0, t1):
         rows, milk = {}, {}
         for r in self.q("SELECT collar_id, ts, fix, lat, lon, hdop, temp_c, rest_s, graze_s, walk_s FROM reading "
@@ -1328,9 +1201,6 @@ class Store:
         return {cid: day_metrics(rows.get(cid, []), sleeps, t0, t1, milk.get(cid)) for cid in set(rows) | set(milk)}
 
     def health(self, sleeps):
-        """{collar_id: unusual(...)}: the last 24 h against her previous calendar days.
-        Past days are cached (they only change when late, buffered uploads land, so yesterday is redone every 5 min);
-        the last 24 h is cached for 1 min. Editing a sleeping point resets the cache."""
         with self.hlock:
             now = int(time.time())
             key = json.dumps(sleeps, sort_keys=True)
@@ -1338,7 +1208,7 @@ class Store:
                 return self._today[2]
             if key != self._days_key:
                 self._days, self._days_at, self._days_key = {}, {}, key
-            t1 = int(time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)))  # local midnight today
+            t1 = int(time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)))
             past = {}
             for _ in range(BASELINE_DAYS):
                 t0 = _day_before(t1)
@@ -1350,8 +1220,6 @@ class Store:
             for day in set(self._days) - set(past):
                 del self._days[day], self._days_at[day]
             today = relative_herd(relative_temp(self._profiles(sleeps, now - 86400, now)))
-            # milk is logged once a day, so "today" is today's total if logged yet, else yesterday's (then not also
-            # part of her usual)
             midnight = int(time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1)))
             milk_now = self._rows_by_cow(midnight, now + 1)[1]
             yday = next(iter(past))
@@ -1361,7 +1229,7 @@ class Store:
                     kg = past[yday][cid]["milk"]
                     past[yday] = {**past[yday], cid: {**past[yday][cid], "milk": None}}
                 today.setdefault(cid, dict.fromkeys(k for k, *_ in METRICS))["milk"] = kg
-            past = [relative_herd(relative_temp(d)) for d in past.values()]  # newest first
+            past = [relative_herd(relative_temp(d)) for d in past.values()]
             out = {}
             for cid in set(today) | {c for d in past for c in d}:
                 mine = [d[cid] for d in past if cid in d]
@@ -1375,7 +1243,7 @@ class Store:
         return self.q("SELECT * FROM health_event WHERE collar_id=? AND ts>=? ORDER BY ts DESC", (cid, since))
 
     def add_health_event(self, cid, e):
-        self._cows = None  # status depends on this: recompute on the next cows()
+        self._cows = None
         with self.lock, self.db:
             self.db.execute("INSERT OR IGNORE INTO cow (collar_id) VALUES (?)", (cid,))
             eid = self.db.execute("INSERT INTO health_event (collar_id, ts, kind, value, notes) VALUES (?,?,?,?,?)",
@@ -1384,7 +1252,7 @@ class Store:
         return eid
 
     def delete_health_event(self, eid):
-        self._cows = None  # status depends on this: recompute on the next cows()
+        self._cows = None
         row = self.q("SELECT ts FROM health_event WHERE id=?", (eid,))
         with self.lock, self.db:
             if not self.db.execute("DELETE FROM health_event WHERE id=?", (eid,)).rowcount:
@@ -1392,7 +1260,6 @@ class Store:
         self._forget(row[0]["ts"])
 
     def _forget(self, ts):
-        """A milk entry changed: recompute that day and the last 24 h on the next request."""
         with self.hlock:
             self._days.pop(time.strftime("%Y-%m-%d", time.localtime(ts)), None)
             self._today = None
@@ -1403,7 +1270,6 @@ def _titled(r):
 
 
 def _day_before(t):
-    """Local midnight one calendar day before local midnight t (DST-safe: days can be 23 or 25 h)."""
     y, m, d = time.localtime(t)[:3]
     return int(time.mktime((y, m, d - 1, 0, 0, 0, 0, 0, -1)))
 
@@ -1414,9 +1280,6 @@ def _day_after(t):
 
 
 def relative_temp(profiles):
-    """{collar_id: day_metrics} -> same, with temp as her difference from the herd, compared hour by hour and then
-    averaged: weather and time of day cancel out, and so do gaps (a cow only heard at noon isn't "warmer").
-    The collar NTC reads skin/air, not body temperature, so only the difference means anything."""
     by_hour = {}
     for m in profiles.values():
         for h, t in (m.get("temp_h") or {}).items():
@@ -1429,13 +1292,11 @@ def relative_temp(profiles):
     return out
 
 
-# ---------- http ----------
-
 class Handler(BaseHTTPRequestHandler):
-    store = None  # set in main()
+    store = None
 
     def log_message(self, fmt, *args):
-        pass  # quiet; ingest prints its own line
+        pass
 
     def send_json(self, code, obj):
         body = json.dumps(obj).encode()
@@ -1463,7 +1324,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = self.read_json()
                 r = parse_reading(body)
                 new = self.store.insert(r)
-                if isinstance(body, dict) and isinstance(body.get("profile"), dict):  # collar-set defaults
+                if isinstance(body, dict) and isinstance(body.get("profile"), dict):
                     self.store.update_profile(r["collar_id"], body["profile"], only_empty=True)
                 print(f"{'new' if new else 'dup'} {r['collar_id']} seq={r['seq']} "
                       f"fix={bool(r['fix'])} t={r['temp_c']} batt={r['batt_mv']}", flush=True)
@@ -1474,7 +1335,7 @@ class Handler(BaseHTTPRequestHandler):
                     b = self.read_json()
                     if "live" in b:
                         SIM["live"], SIM["live_until"] = b["live"], time.time() + 30
-                        if b["live"]:  # several dashboards can each have a cow open; each renews every 10 s
+                        if b["live"]:
                             now = time.time()
                             SIM["open"] = {k: t for k, t in SIM["open"].items() if t > now}
                             SIM["open"][str(b["live"])[:40]] = now + 30
@@ -1482,12 +1343,12 @@ class Handler(BaseHTTPRequestHandler):
                         SIM["open"].pop(str(b["close"]), None)
                     if "clock" in b and b["clock"] in (None, "day", "night"):
                         SIM["clock"] = b["clock"]
-                    if isinstance(b.get("intents"), dict):  # debug only: short strings per collar
+                    if isinstance(b.get("intents"), dict):
                         SIM["intents"] = {str(k)[:40]: str(v)[:60] for k, v in list(b["intents"].items())[:500]}
                 return self.send_json(200, {"live": SIM["live"] if SIM["live_until"] > time.time() else None,
                                             "clock": SIM["clock"], "intents": SIM["intents"],
-                                            "now": int(time.time())})  # collars without GNSS set their clock here
-            if method == "GET" and len(parts) == 3 and parts[:2] == ["api", "collar"]:  # collar asks: am I open?
+                                            "now": int(time.time())})
+            if method == "GET" and len(parts) == 3 and parts[:2] == ["api", "collar"]:
                 return self.send_json(200, {"interval": 1 if SIM["open"].get(parts[2], 0) > time.time() else 30,
                                             "now": int(time.time())})
             if method == "GET" and parts == ["api", "farm"]:
@@ -1510,7 +1371,7 @@ class Handler(BaseHTTPRequestHandler):
                 hours = float(qs.get("hours", ["24"])[0])
                 cell = min(max(float(qs.get("cell", ["10"])[0]), 2), 500)
                 cid = qs.get("collar_id", [None])[0]
-                since = int(float(qs["since"][0])) if "since" in qs else int(time.time() - hours * 3600)  # exact start
+                since = int(float(qs["since"][0])) if "since" in qs else int(time.time() - hours * 3600)
                 return self.send_json(200, self.store.heatmap(since, cell, cid))
             if method == "GET" and parts == ["api", "cows"]:
                 return self.send_json(200, self.store.cows())
@@ -1598,11 +1459,11 @@ def main():
         with Handler.store.db:
             Handler.store.db.execute("DELETE FROM feature")
     Handler.store.seed_features(json.loads(FARM_FILE.read_text()).get("features", []))
-    def sweep():  # alerts open even when nobody has the dashboard open
+    def sweep():
         while True:
             try:
                 Handler.store.cows()
-            except Exception as e:  # noqa: BLE001  keep sweeping; one bad pass shouldn't stop alerts
+            except Exception as e:
                 print(f"alert sweep failed: {e!r}", flush=True)
             time.sleep(60)
     threading.Thread(target=sweep, daemon=True).start()
