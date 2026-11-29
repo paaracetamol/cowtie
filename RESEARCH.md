@@ -61,6 +61,35 @@ These are the raw figures and findings behind `ARCHITECTURE.md`, collected on 20
 
 The PoC needs only a few days, so any of these works. The production target is 6 months, which requires < 0.47 mA average on 2600 mAh, or < 1.8 mA on a 10 Ah pack.
 
+## Behaviour and health models (2026-11-28/29)
+How each finding was used is in README "Models".
+- **Leave-one-animal-out is the honest test.** Random window splits put the same cow in train and test and overstate
+  accuracy. Our old model measured 0.896 that way and 0.94 with the new one (WASP-lab data, 10 cows).
+- **HMM / temporal smoothing:** Williams et al. (2017, Comput. Electron. Agric.) improved GPS-based
+  grazing/resting/walking accuracy in Holsteins from 0.85 to 0.94 with an HMM over the classifier's output. A
+  2026 comparison of post-processors across 15 accelerometer datasets from 13 species found no single winner;
+  Bayesian smoothing averaged +6.4% F1. Here, an online HMM forward filter gave +1.2 points accuracy and +4 F1
+  points on walking.
+- **Neck accelerometers:** lying vs standing still is hard at the neck (F1 ~0.5 here; MmCows 0.70–0.76). Gait
+  periodicity at ~1–2 Hz separates walking from grazing.
+- **Circadian rhythm:** Veissier et al. (1989) found that a cow's activity rhythm changes early with disease or oestrus.
+  Wagner et al. (2020, Comput. Electron. Agric.) used ML on predicted normal behaviour under subacute ruminal acidosis:
+  the rhythm is less marked from ~2 days before clinical signs. Wagner et al. (2021) report a 95% detection rate
+  for rhythm anomalies due to reproduction or disease and 60–70% for stress events, with under 20% false
+  positives, over ~120,000 cow-days (CowView positioning data, housed cows). The MDPI/INRAE ML work reports a
+  56–86% chance of flagging at least one 24 h series around a disease, oestrus or calving, 1–2 days before
+  caretakers. Diurnality also drops with disease in calves (Sci. Rep. 2025).
+- **Control charts (SPC):** EWMA/CUSUM on activity for oestrus and lameness detection. A pedometer study of 373
+  cows reached 77.5% sensitivity / 99.6% specificity with a neural network, and the univariate EWMA chart alone
+  did worse. A wavelet-filtered CUSUM for lameness had 40–48% block sensitivity, and the self-starting
+  version 47–64%. A CUSUM on sow feeder data caught oestrus at 59–75% and lameness at 41–70% sensitivity, with
+  high specificity. In calves, CUSUM on feeding data didn't beat stockpeople. Takeaway: single-metric charts are
+  modest, and combining indicators matters. That's why the sickness index combines metrics before the CUSUM.
+- **Sickness behaviour** (Hart 1988): sick animals rest more, eat and move less and run fevers, all together.
+  Health-index scores combining rumination and activity (Stangaferro et al. 2016) use this.
+- **What would help most next:** a rumination signal. It is the most consistently reported early marker, but it
+  needs a jaw or sound sensor that the PoC collar doesn't have.
+
 ## Sources
 - [Espressif low-power guide](https://docs.espressif.com/projects/esp-iot-solution/en/latest/low_power_solution/esp32_lowpower_solution.html)
 - [Espressif deep-sleep current test](https://docs.espressif.com/projects/esp-iot-solution/en/latest/low_power_solution/deep-sleep_current_test.html)
@@ -75,3 +104,15 @@ The PoC needs only a few days, so any of these works. The production target is 6
 - [ST LIS3DH app note AN3308](https://cdn.sparkfun.com/assets/learn_tutorials/5/9/6/LIS3DH_AppNote_DocID_18198rev1.pdf)
 - [ST community: LIS3DH activity/inactivity](https://community.st.com/t5/mems-sensors/lis3dh-activity-inactivity-detection/m-p/437162)
 - [Schulthess et al. 2024](https://arxiv.org/abs/2406.06245)
+- [Wagner et al. 2020: ML to detect behavioural anomalies under SARA](https://violaineantoine.github.io/papers/journal/wagner2020machine.pdf)
+- [Wagner et al. 2021: circadian rhythm anomalies (HAL)](https://hal.inrae.fr/hal-03663748/document)
+- [INRAE: discriminating pathological, reproductive and stress conditions from activity data](https://www.inrae.fr/en/news/discriminating-pathological-reproductive-stress-conditions-cows-using-machine-learning-sensor-based-activity-data)
+- [Early modification of circadian activity with disease or estrus](https://agris.fao.org/search/en/records/65df185f0f3e94b9e5d4fe99)
+- [Diurnality decreases with disease in dairy calves (2025)](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12297463/)
+- [Control charts and neural networks for oestrus detection](https://dl.gi.de/items/b4477ea1-b56a-4e99-ab4b-1835ed4a3d3e/full)
+- [Wavelet + CUSUM lameness detection](https://www.bohrium.com/paper-details/detection-of-mastitis-and-lameness-in-dairy-cows-using-wavelet-analysis/813301483444371457-1557)
+- [Sow feeder CUSUM for oestrus and lameness](https://agris.fao.org/search/en/records/65df64e30f3e94b9e5d81e84)
+- [Statistical control charts in livestock management](https://www.cambridge.org/core/journals/journal-of-agricultural-science/article/statistical-control-charts-as-a-support-tool-for-the-management-of-livestock-production/0E4F3A9AC0E00F50035D30C6BED47E0E)
+- [Refining accelerometer behaviour classifications with post-processing](https://research.usc.edu.au/esploro/outputs/journalArticle/Refining-AccelerometerBased-Animal-Behaviour-Classifications-With/991250416202621)
+- [Behavioural classification of cattle with neck collars](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8951529/)
+- [WASP-lab db-cow-walking dataset](https://github.com/WASP-lab/db-cow-walking)

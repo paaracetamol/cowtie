@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CowTie</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css?v=29">
+</head>
+<body>
+<header>
+  <h1>CowTie</h1>
+  <span id="summary"></span>
+  <span id="farm-name"></span>
+</header>
+<main>
+  <aside>
+    <div id="tabs"><button data-tab="cows" class="on">Cows</button><button data-tab="alerts">Alerts <span id="alert-count"></span></button></div>
+    <ul id="cows"></ul>
+    <div id="alerts-pane" hidden>
+      <label class="muted"><input type="checkbox" id="a-closed"> Show closed</label>
+      <ul id="alerts"></ul>
+    </div>
+  </aside>
+  <div id="map-wrap">
+    <div id="map"></div>
+    <section id="daily-bar" hidden><div class="scroll"><table id="daily"></table></div></section>
+    <div id="toolbar" class="collapsed">
+      <button id="tb-toggle" aria-expanded="false">Toolbar <span class="arr">›</span></button>
+      <label><input type="checkbox" id="t-cows" checked> Cows</label>
+      <label><input type="checkbox" id="t-heat" checked> Heatmap</label>
+      <select id="t-heat-hours" title="Heatmap period">
+        <option value="24">24 h</option>
+        <option value="168" selected>7 days</option>
+        <option value="720">30 days</option>
+      </select>
+      <label title="Selecting a cow switches this on"><input type="checkbox" id="t-heat-sel"> Selected cow only</label>
+      <label><input type="checkbox" id="t-feat" checked> Boundaries</label>
+      <label title="Wi-Fi / signal tower coverage and links"><input type="checkbox" id="t-signal"> Signal</label>
+      <button id="t-edit">Edit boundaries</button>
+      <div id="edit-tools" hidden>
+        <button data-new="perimeter" data-geom="polygon">+ Perimeter</button>
+        <button data-new="river" data-geom="line">+ River</button>
+        <button data-new="house" data-geom="point">+ House</button>
+        <button data-new="sleep" data-geom="point" title="Where the cows should spend the night">+ Sleeping point</button>
+        <button data-new="tower" data-geom="point" title="Future idea: a relay that forwards collar signals to the house router">+ Signal tower</button>
+        <button id="t-finish" hidden>Finish</button>
+        <p class="hint" id="edit-hint">Drag a node to move it · click a ◦ midpoint to add one · right-click a node to delete it · click a shape to rename or delete it</p>
+      </div>
+    </div>
+  </div>
+  <section id="detail" hidden>
+    <button id="close" aria-label="Close">×</button>
+    <h2 id="d-title"></h2>
+    <div id="d-status"></div>
+    <h3>Today compared with normal</h3>
+    <div id="d-metrics"></div>
+    <h3>Last 30 days <small class="muted">(daily totals, up to yesterday)</small></h3>
+    <div id="h-chart" class="chart"></div>
+    <p class="legend"><span>▲ alert</span> <span>■ log entry</span> <span>hover for values</span></p>
+    <h3>Where she's been
+      <select id="path-hours" title="Path window">
+        <option value="2">last 2 h</option>
+        <option value="6" selected>last 6 h</option>
+        <option value="24">last 24 h</option>
+      </select>
+    </h3>
+    <div id="path-sum"></div>
+    <div id="scrubber">
+      <input type="range" id="scrub" step="1" aria-label="Time">
+    </div>
+    <div id="scrub-time" class="muted"></div>
+    <p class="legend">
+      <span class="grad"></span> older → now
+      <span class="num" style="background:#2f6bff">1</span> down, resting
+      <span class="num" style="background:#ffa31a">2</span> down, eating
+      <span class="num" style="background:#e9e9e9">3</span> standing
+      <span class="dash"></span> no data</p>
+    <ol id="itin"></ol>
+    <h3>Collar temperature, 24 h</h3>
+    <div id="temp-chart" class="chart"></div>
+    <h3>Health log</h3>
+    <form id="hlog">
+      <select name="kind">
+        <option value="milk">Milk</option><option value="vet">Vet visit</option><option value="treatment">Treatment</option>
+        <option value="heat">Heat</option><option value="calving">Calving</option><option value="lame">Lame</option>
+        <option value="note">Note</option>
+      </select>
+      <input name="value" type="number" step="0.1" min="0" placeholder="kg">
+      <input name="date" type="date">
+      <input name="notes" placeholder="Notes">
+      <button>Add</button>
+    </form>
+    <ul id="hlog-list"></ul>
+    <h3>Profile</h3>
+    <form id="profile">
+      <label>Name <input name="name"></label>
+      <label>Breed <input name="breed"></label>
+      <label>Born <input name="birth_date" type="date"> <span id="d-age" class="muted"></span></label>
+      <label>Notes <textarea name="notes" rows="2"></textarea></label>
+      <button>Save</button>
+    </form>
+  </section>
+</main>
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/leaflet-heat.js"></script>
+<script src="app.js?v=29"></script>
+</body>
+</html>
